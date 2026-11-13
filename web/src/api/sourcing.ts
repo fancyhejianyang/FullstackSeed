@@ -56,7 +56,10 @@ export const saveMiaoshouTemplates = (data: { templates: Array<Record<string, un
 export const activateMiaoshouTemplate = (id: string) => request.post<unknown, { list: Array<Record<string, unknown>>; activeId: string }>(`/channels/miaoshou/temu-full/templates/${encodeURIComponent(id)}/activate`);
 export const removeMiaoshouTemplate = (id: string) => request.delete<unknown, { list: Array<Record<string, unknown>>; activeId: string }>(`/channels/miaoshou/temu-full/templates/${encodeURIComponent(id)}`);
 export const uploadMiaoshouImageLink = (imgUrl: string) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/images/upload-link', { imgUrl, scene: 'product' });
-export const startMiaoshouImageProcessing = (data: { imageUrl: string; aiConfigId: number; prompt: string }) => request.post<unknown, { materialId: number; version: number }>('/channels/miaoshou/temu-full/ai/process-image-url', data, { timeout: 30000 });
+/** 产地字典：省份字段妙手只认它自己的地区 ID，前端下拉必须从这里取。 */
+export interface MiaoshouOriginProvince { code: string; name: string }
+export interface MiaoshouOriginCountry { code: string; name: string; provinces: MiaoshouOriginProvince[] }
+export const getMiaoshouOriginOptions = () => request.get<unknown, MiaoshouOriginCountry[]>('/channels/miaoshou/temu-full/origin-options');export const startMiaoshouImageProcessing = (data: { imageUrl: string; aiConfigId: number; prompt: string }) => request.post<unknown, { materialId: number; version: number }>('/channels/miaoshou/temu-full/ai/process-image-url', data, { timeout: 30000 });
 
 export async function waitForAiMaterialImage(materialId: number) {
   const deadline = Date.now() + 180000;

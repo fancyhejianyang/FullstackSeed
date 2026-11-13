@@ -8,6 +8,8 @@ export const MIAOSHOU_FULL = {
   categories: '/open/v1/product/collect_box/pddkj/collect_box/get_category_tree_by_site',
   categoryRules: '/open/v1/product/collect_box/pddkj/collect_box/get_category_attribute_rules',
   itemOptions: '/open/v1/product/collect_box/pddkj/collect_box/get_item_options',
+  /** 产地字典：国家 + 省份（省份取值为妙手自己的地区 ID，不是名称也不是行政区划码） */
+  originOptions: '/open/v1/product/collect_box/pddkj/collect_box/get_country_short_name_and_name_map',
   create: '/open/v1/product/collect_box/pddkj/collect_box/create_collect_box_item',
   saveShop: '/open/v1/product/collect_box/pddkj/collect_box/save_shop_collect_item_info',
   saveSite: '/open/v1/product/collect_box/pddkj/collect_box/save_site_collect_item_info',

@@ -41,6 +41,8 @@ export class MiaoshouController {
   categoryRules(@Body() body: Record<string, unknown>) { return this.service.categoryRules(body); }
   @Post('item-options') @RequirePermissions('Sourcing.read')
   itemOptions(@Body() body: Record<string, unknown>) { return this.service.itemOptions(body); }
+  @Get('origin-options') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '产地字典（国家 + 省份，省份为妙手地区 ID）' })
+  originOptions() { return this.service.originOptionList(); }
 
   @Post('ai/transform') @RequirePermissions('Sourcing.aiGenerate') @ApiOperation({ summary: '用项目 AI 配置将货源资料转换为 Temu 全托格式' })
   transform(@Body() body: { aiConfigId: number; shopId?: number; sourceData: Record<string, unknown>; imageUrls?: string[] }) {

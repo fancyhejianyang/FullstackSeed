@@ -16,6 +16,9 @@ type CategoryNode = {
   children: string[];
 };
 
+type OriginProvince = { code: string; name?: string; chineseName?: string };
+type OriginCountry = { code?: string; shortName?: string; chineseName?: string; name?: string; province?: OriginProvince[] };
+
 @Injectable()
 export class MiaoshouTemuFullService {
   /** 关键词预筛时送给模型的末级候选上限 */
@@ -28,6 +31,8 @@ export class MiaoshouTemuFullService {
   private static readonly CATEGORY_CACHE_TTL = 10 * 60 * 1000;
 
   private categoryCache: { at: number; nodes: Map<string, CategoryNode> } | null = null;
+  /** 产地字典缓存：省份取值是妙手 14 位地区 ID，必须查表换算，猜不出来。 */
+  private originCache: { at: number; countries: OriginCountry[] } | null = null;
 
   constructor(
     private readonly client: MiaoshouClientService,
@@ -44,6 +49,7 @@ export class MiaoshouTemuFullService {
   categories(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.categories, body); }
   categoryRules(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.categoryRules, body); }
   itemOptions(body: Record<string, unknown> = {}) { return this.client.post(MIAOSHOU_FULL.itemOptions, body); }
+  originOptions(body: Record<string, unknown> = {}) { return this.client.post(MIAOSHOU_FULL.originOptions, body); }
   create(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.create, body); }
   saveShop(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.saveShop, body); }
   saveSite(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.saveSite, body); }
@@ -511,7 +517,7 @@ export class MiaoshouTemuFullService {
       console.warn(`[TemuFull] 模型输出缺少商品结构，前 300 字：${response.answer.slice(0, 300)}`);
       throw new BadRequestException('AI 返回内容缺少 siteCollectItemInfo（模型可能只给了说明文字），请重试或换个模型配置');
     }
-    const normalized = this.applyCategoryRules(info, categoryRules, shopTarget, categoryId);
+    const normalized = this.applyCategoryRules(info, categoryRules, shopTarget, categoryId, await this.loadOriginCountries().catch(() => []));
     return { siteCollectItemInfo: normalized };
   }
 
@@ -559,11 +565,79 @@ export class MiaoshouTemuFullService {
     return { shopId, site };
   }
 
-  /** Temu 平台规则：产地为中国时必须选到省份，否则发布任务直接失败（实操见过）。 */
+  /** Temu 平台规则：产地为中国时必须选到省份，否则写入直接被驳回。 */
   private requiresChinaProvince(info: Record<string, unknown>): boolean {
     const country = String(info.productOriginCountry ?? '');
     const province = String(info.productOriginProvince ?? '').trim();
     return /中国|china|cn$/i.test(country) && !province;
+  }
+
+  /**
+   * 产地字典。妙手的 productOriginProvince 既不收中文名也不收行政区划码，
+   * 只收它自己的地区 ID（例如广东省 = 43000000000006）；这份表只能从接口取。
+   */
+  async loadOriginCountries(): Promise<OriginCountry[]> {
+    const cached = this.originCache;
+    if (cached && Date.now() - cached.at < MiaoshouTemuFullService.CATEGORY_CACHE_TTL) return cached.countries;
+    const raw = await this.originOptions({});
+    const envelope = (raw ?? {}) as Record<string, unknown>;
+    const data = (envelope.data ?? envelope) as Record<string, unknown>;
+    const payload = (data.data && typeof data.data === 'object' ? data.data : data) as Record<string, unknown>;
+    const countries = (Array.isArray(payload.productOriginCountries) ? payload.productOriginCountries : []) as OriginCountry[];
+    this.originCache = { at: Date.now(), countries };
+    return countries;
+  }
+
+  /** 前端/模板用的产地选项：国家 + 省份的 code/名称，去掉空节点。 */
+  async originOptionList() {
+    const countries = await this.loadOriginCountries();
+    return countries
+      .map((country) => ({
+        code: String(country.shortName ?? country.code ?? ''),
+        name: String(country.chineseName ?? country.name ?? ''),
+        provinces: (Array.isArray(country.province) ? country.province : [])
+          .map((province) => ({ code: String(province.code ?? ''), name: String(province.chineseName ?? province.name ?? '') }))
+          .filter((province) => province.code && province.name),
+      }))
+      .filter((country) => country.code);
+  }
+
+  /** 省份"省/市/自治区/壮族…"后缀在字典里是有的，比对时两侧都去掉。 */
+  private bareRegionName(value: unknown): string {
+    return String(value ?? '')
+      .replace(/[（(][^)）]*[)）]/g, '')
+      .replace(/(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|省|市)/g, '')
+      .replace(/\s+/g, '')
+      .trim()
+      .toLowerCase();
+  }
+
+  /**
+   * 把 "广东省 / 广东 / Guangdong / 43000000000006" 统一折成妙手认的地区 ID。
+   * 认不出来返回空串，交给上层记 missingFields，不要瞎猜一个值写进去。
+   */
+  resolveProvinceCode(countries: OriginCountry[], countryValue: unknown, provinceValue: unknown): string {
+    const text = String(provinceValue ?? '').trim();
+    if (!text) return '';
+    if (/^\d{8,}$/.test(text)) return text;
+    const country = this.normalizeCountry(countryValue) || 'CN';
+    const node = countries.find((item) => String(item.shortName ?? '').toUpperCase() === country)
+      ?? (/CN/.test(country) ? countries.find((item) => String(item.shortName ?? '').toUpperCase() === 'CN') : undefined);
+    const provinces = Array.isArray(node?.province) ? (node!.province as OriginProvince[]) : [];
+    if (!provinces.length) return '';
+    const exact = provinces.find((province) => String(province.code) === text
+      || String(province.chineseName ?? '') === text
+      || String(province.name ?? '').toLowerCase() === text.toLowerCase());
+    if (exact) return String(exact.code);
+    const target = this.bareRegionName(text);
+    const loose = provinces.find((province) => this.bareRegionName(province.chineseName) === target
+      || this.bareRegionName(province.name) === target);
+    return loose ? String(loose.code) : '';
+  }
+
+  /** 同步版本：字典已在手时用，避免把 applyCategoryRules 整个改成异步。 */
+  private resolveProvinceWithDict(countries: OriginCountry[], countryValue: unknown, provinceValue: unknown): string {
+    return this.resolveProvinceCode(countries, countryValue, provinceValue);
   }
 
   /**
@@ -577,7 +651,15 @@ export class MiaoshouTemuFullService {
     categoryRules: unknown,
     shopTarget: { shopId: number; site: string } | null,
     categoryId: string,
+    originCountries: OriginCountry[] = [],
   ) {
+    // 产地先归一：国家折成 ISO 两位码，省份折成妙手地区 ID；
+    // 后面的必填判定要按折算后的值判断，否则拿到中文省份名会误判成"没填"。
+    const source: Record<string, unknown> = { ...info };
+    source.productOriginCountry = this.normalizeCountry(info.productOriginCountry);
+    const provinceCode = this.resolveProvinceWithDict(originCountries, source.productOriginCountry, info.productOriginProvince);
+    if (provinceCode) source.productOriginProvince = provinceCode;
+
     const envelope = (categoryRules ?? {}) as Record<string, unknown>;
     const rules = (envelope.data ?? envelope) as Record<string, unknown>;
     const productRules = (Array.isArray(rules.productAttributeRules) ? rules.productAttributeRules : []) as Record<string, any>[];
@@ -596,7 +678,7 @@ export class MiaoshouTemuFullService {
     }
 
     const attributes: Record<string, unknown>[] = [];
-    const rawAttributes = Array.isArray(info.attributes) ? (info.attributes as Record<string, unknown>[]) : [];
+    const rawAttributes = Array.isArray(source.attributes) ? (source.attributes as Record<string, unknown>[]) : [];
     if (!productRules.length) {
       // 类目没有属性规则时无从校验，保留模型原始输出，避免把数据全部丢空。
       attributes.push(...rawAttributes);
@@ -624,7 +706,7 @@ export class MiaoshouTemuFullService {
       const specId = Number(rule.parentSpecId);
       if (specId) saleIndex.set(specId, String(rule.name ?? ''));
     }
-    const rawSaleAttributes = Array.isArray(info.saleAttributes) ? (info.saleAttributes as Record<string, unknown>[]) : [];
+    const rawSaleAttributes = Array.isArray(source.saleAttributes) ? (source.saleAttributes as Record<string, unknown>[]) : [];
     const saleAttributes: Record<string, unknown>[] = [];
     if (!saleRules.length) {
       saleAttributes.push(...rawSaleAttributes);
@@ -639,7 +721,7 @@ export class MiaoshouTemuFullService {
     }
 
     const missing = new Set(
-      (Array.isArray(info.missingFields) ? info.missingFields : []).map((item) => String(item)).filter(Boolean),
+      (Array.isArray(source.missingFields) ? source.missingFields : []).map((item) => String(item)).filter(Boolean),
     );
     const chosenByRef = this.chosenByRef(
       attributes.map((attribute) => ({ pid: Number(attribute.pid), vid: Number(attribute.vid) })),
@@ -656,10 +738,10 @@ export class MiaoshouTemuFullService {
       if (!attributes.some((attribute) => attribute.pid === pid)) missing.add(`attributes.${rule.name}`);
     }
     // Temu 现行规则：产地为中国时必须选到省份，否则发布任务会失败。
-    if (this.requiresChinaProvince(info)) missing.add('productOriginProvince');
+    if (this.requiresChinaProvince(source)) missing.add('productOriginProvince');
 
     const normalized: Record<string, unknown> = {
-      ...info,
+      ...source,
       cid: String(categoryId),
       attributes,
       saleAttributes,
@@ -696,6 +778,11 @@ export class MiaoshouTemuFullService {
     normalized.defaultedFields = defaulted;
     normalized.missingFields = [...missing];
     normalized.productOriginCountry = this.normalizeCountry(normalized.productOriginCountry);
+    normalized.productOriginProvince = this.resolveProvinceWithDict(
+      originCountries,
+      normalized.productOriginCountry,
+      normalized.productOriginProvince,
+    );
     if (shopTarget) normalized.collectBoxDetailShopList = [{ shopId: shopTarget.shopId, site: shopTarget.site }];
     return normalized;
   }
@@ -769,8 +856,16 @@ export class MiaoshouTemuFullService {
     if (!String(item.cid ?? '').trim() || !Array.isArray(item.imgUrls) || !item.imgUrls.length || !Array.isArray(item.attributes) || !Array.isArray(item.saleAttributes)) {
       throw new BadRequestException('AI 转换结果缺少 Temu 全托类目、图片或属性数据；请重新转换');
     }
-    if (this.requiresChinaProvince(item)) {
-      throw new BadRequestException('产地为中国时必须填写省份（Temu 平台规则），否则写入后发布会被平台驳回；请在模板的默认产地或商品数据里补上省份');
+    // 写入前再折算一次产地：前端可能直接传中文省份名，也可能传模板里的旧值。
+    const originCountries = await this.loadOriginCountries().catch(() => [] as OriginCountry[]);
+    const provinceCode = this.resolveProvinceCode(originCountries, item.productOriginCountry, item.productOriginProvince);
+    if (this.requiresChinaProvince({ ...item, productOriginProvince: provinceCode })) {
+      const label = String(item.productOriginProvince ?? '').trim();
+      throw new BadRequestException(
+        label
+          ? `产地省份「${label}」不在妙手的产地字典里，无法写入；请重新选择省份`
+          : '产地为中国时必须填写省份（Temu 平台规则），否则写入后发布会被平台驳回；请在模板的默认产地或商品数据里补上省份',
+      );
     }
     const { missingFields: _missingFields, priceFields: _priceFields, defaultedFields: _defaultedFields, ...officialInfo } = item;
     const cid = String(item.cid ?? '').trim();
@@ -788,6 +883,7 @@ export class MiaoshouTemuFullService {
           ? item.outerPackageImgUrls
           : images.length ? [images[0]] : [],
       productOriginCountry: this.normalizeCountry(item.productOriginCountry),
+      productOriginProvince: provinceCode || null,
       attributes: this.toOfficialAttributes(item.attributes, rules),
     };
     // 写入后要立刻能发布，就需要拿到这条记录在全托采集箱里的 collectBoxDetailId。
@@ -795,7 +891,7 @@ export class MiaoshouTemuFullService {
     const raw = await this.postWithRateLimitRetry(() => this.create({ siteCollectItemInfo: payload })).catch((error: unknown) => {
       const text = this.errorText(error);
       if (text.includes('省份')) {
-        throw new BadRequestException('妙手拒绝了产地省份取值：Temu 要求省份填它自己的枚举（不是"广东省"这类中文名）。请到妙手网页端确认该商品的省份写法后回填，其余字段已通过校验');
+        throw new BadRequestException('妙手拒绝了产地省份取值：产地字典可能已更新，请刷新产地选项后重新选择省份');
       }
       throw error;
     });

@@ -1,5 +1,14 @@
 # CHANGELOG
 
+### 2026-11-13 妙手 Temu 全托：打通产地省份校验
+
+- 定位并解决上一版遗留的 `productOriginProvince` 阻塞。妙手这个字段**既不收中文名（广东省/广东）也不收拼音、`GD`、`CN-GD`、行政区划码（440000）或纯数字 ID**，只收它自己的 14 位地区 ID（广东省 = `43000000000006`，全国 31 个省份都是 `4300000…` 段）。
+- 新增产地字典接口 `origin-options`（对应妙手 `get_country_short_name_and_name_map`，227 个国家、中国 31 个省份），服务端缓存 10 分钟后复用；`create` 与 `ai/transform` 都先经 `resolveProvinceCode()` 把名称/ID 折成地区 ID，认不出来照实记入缺项，不瞎猜。
+- 模板的默认产地从手填省名改成联动下拉：国家 + 省份都取自字典，省份存地区 ID；老模板里存的「中国大陆 / 广东省」在加载时自动换算成 `CN` + 地区 ID，不用手工重录。
+- 验证（真实链路，非 mock）：`origin-options` 返回 227 国 / CN 31 省；`ai/transform` 用 `12140` 摆件真实采集资料跑通，输出 `productOriginProvince = 43000000000006` 且不再出现在 `missingFields`；`collect-box/create` 传「广东省」时服务端自动折算，妙手校验从「必须选择正确的省份」推进到下一条必填校验，产地这一关不再拦截。Nest 构建与前端 `vue-tsc` 均通过。
+- 顺带记录：`create` 的必填校验是**逐字段短路**的（`collectBoxDetailShopList → title → imgUrls → isBasePlate → outerPackageShape → outerPackageType → outerPackageImgUrls → goodsLayerDecorationReqs → cid → attributes → saleAttributes → skuMap → 产地`），可用只带产地的残缺载荷单独验证产地取值，不产生任何写入。
+- 修改文件：`server/src/channels/miaoshou/miaoshou-endpoints.ts`、`miaoshou-temu-full.service.ts`、`miaoshou.controller.ts`、`web/src/api/sourcing.ts`、`web/src/views/sourcing/miaoshou/AiTemplatePanel.vue`、`web/src/views/sourcing/miaoshou/templateStore.ts`、本文件。
+
 ### 2026-11-13 妙手 Temu 全托：模板上云 + 写入发布闭环
 
 - AI 模板从浏览器 localStorage 迁到后端表 `miaoshou_temu_template`：新增模板实体与服务（列表 / 批量保存并清理孤儿 / 启用 / 删除，空表自动种入两条示例模板），前端改为「先渲染缓存、再拉接口覆盖、改动 600ms 防抖回写、接口失败降级 localStorage」，换浏览器或换机器后模板仍在。

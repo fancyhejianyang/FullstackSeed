@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { getMiaoshouCategoryRules, searchMiaoshouCategories } from '@/api/sourcing';
+import { getMiaoshouCategoryRules, getMiaoshouOriginOptions, searchMiaoshouCategories } from '@/api/sourcing';
+import type { MiaoshouOriginCountry } from '@/api/sourcing';
 import { PRICE_MODE_LABELS, computePrice } from './pricing';
 import type { CategoryRulePayload, TemuTemplate } from './types';
 
@@ -28,6 +29,42 @@ const selectedRequired = computed(() => {
   return list.filter((rule) => rule.required && active.value?.selectedPids.includes(rule.pid)).length;
 });
 const samplePrice = computed(() => (active.value ? computePrice(118.02, active.value.pricing) : 0));
+
+/** 产地字典：省份在妙手侧存的是地区 ID（如广东省 = 43000000000006），不能手填。 */
+const originCountries = ref<MiaoshouOriginCountry[]>([]);
+const originLoading = ref(false);
+const selectedCountry = computed(() => originCountries.value.find((item) => item.code === active.value?.originCountry) ?? null);
+const provinceOptions = computed(() => selectedCountry.value?.provinces ?? []);
+
+async function loadOriginOptions() {
+  if (originLoading.value) return;
+  originLoading.value = true;
+  try {
+    originCountries.value = (await getMiaoshouOriginOptions()) ?? [];
+  } catch (error) {
+    ElMessage.warning({ message: errorText(error, '产地字典读取失败，可稍后刷新'), grouping: true });
+  } finally {
+    originLoading.value = false;
+  }
+}
+
+/** 老模板里存的是"广东省"这类中文名，字典到了之后换成对应 ID，避免下拉显示空白。 */
+function alignOrigin() {
+  const current = active.value;
+  if (!current || !originCountries.value.length) return;
+  if (!originCountries.value.some((item) => item.code === current.originCountry)) current.originCountry = 'CN';
+  const provinces = selectedCountry.value?.provinces ?? [];
+  if (!provinces.length) return;
+  if (provinces.some((item) => item.code === current.originProvince)) return;
+  const bare = (value: string) => String(value || '').replace(/(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|省|市)/g, '').trim();
+  const hit = provinces.find((item) => item.name === current.originProvince || bare(item.name) === bare(current.originProvince));
+  if (hit) current.originProvince = hit.code;
+}
+
+onMounted(async () => {
+  await loadOriginOptions();
+  alignOrigin();
+});
 
 function touch() {
   if (active.value) active.value.updatedAt = Date.now();
@@ -108,7 +145,8 @@ async function loadRules() {
 }
 
 watch(() => active.value?.categoryId, () => { void loadRules(); }, { immediate: true });
-watch(() => props.activeId, () => { results.value = []; keyword.value = ''; });
+watch(() => props.activeId, () => { results.value = []; keyword.value = ''; alignOrigin(); });
+watch(originCountries, () => { alignOrigin(); });
 </script>
 
 <template>
@@ -172,10 +210,20 @@ watch(() => props.activeId, () => { results.value = []; keyword.value = ''; });
             </label>
             <label>默认产地
               <div class="origin">
-                <el-select v-model="active.originCountry" size="small" @change="touch">
-                  <el-option v-for="country in ['中国大陆', '中国香港', '美国']" :key="country" :label="country" :value="country" />
+                <el-select v-model="active.originCountry" size="small" :loading="originLoading" @change="alignOrigin(); touch()">
+                  <el-option v-for="country in originCountries" :key="country.code" :label="country.name" :value="country.code" />
                 </el-select>
-                <el-input v-model="active.originProvince" size="small" placeholder="省/州" @change="touch" />
+                <el-select
+                  v-model="active.originProvince"
+                  size="small"
+                  filterable
+                  clearable
+                  placeholder="省份"
+                  :disabled="!provinceOptions.length"
+                  @change="touch"
+                >
+                  <el-option v-for="province in provinceOptions" :key="province.code" :label="province.name" :value="province.code" />
+                </el-select>
               </div>
             </label>
           </div>
@@ -283,6 +331,7 @@ watch(() => props.activeId, () => { results.value = []; keyword.value = ''; });
 .card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .card-grid label,.price-body label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--el-text-color-secondary)}
 .origin{display:flex;gap:6px}
+.origin :deep(.el-select){flex:1;min-width:0}
 .path{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}
 .price-body{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:12px}
 .formula{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}

@@ -2,6 +2,9 @@ import { activateMiaoshouTemplate, listMiaoshouTemplates, saveMiaoshouTemplates 
 import { DEFAULT_PRICING } from './pricing';
 import type { TemuTemplate } from './types';
 
+/** 广东省在妙手产地字典里的地区 ID；省份字段只认这个，不认名字。 */
+const DEFAULT_ORIGIN_PROVINCE = '43000000000006';
+
 const TEMPLATE_KEY = 'miaoshou.temu.templates.v1';
 const ACTIVE_KEY = 'miaoshou.temu.activeTemplate.v1';
 
@@ -15,8 +18,8 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     categoryPath: '家居、厨房用品 > 家居装饰 > 家居装饰品 > 雕像摆件',
     unit: 15,
     imageRatio: '1:1',
-    originCountry: '中国大陆',
-    originProvince: '广东省',
+    originCountry: 'CN',
+    originProvince: DEFAULT_ORIGIN_PROVINCE,
     titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
     imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
@@ -32,8 +35,8 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     categoryPath: '办公用品 > 日常办公用品 > 办公桌面用品 > 桌面用品整理组合 > 笔筒',
     unit: 15,
     imageRatio: '1:1',
-    originCountry: '中国大陆',
-    originProvince: '广东省',
+    originCountry: 'CN',
+    originProvince: DEFAULT_ORIGIN_PROVINCE,
     titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
     imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
@@ -52,8 +55,8 @@ export function createTemplate(name = '新模板'): TemuTemplate {
     categoryPath: '',
     unit: 15,
     imageRatio: '1:1',
-    originCountry: '中国大陆',
-    originProvince: '广东省',
+    originCountry: 'CN',
+    originProvince: DEFAULT_ORIGIN_PROVINCE,
     titleRule: '',
     imagePrompt: '',
     packageNote: '',
