@@ -214,6 +214,7 @@ async function runGenerate() {
           originProvince: props.template?.originProvince || undefined,
           selectedPids: props.template?.selectedPids?.length ? props.template.selectedPids : undefined,
           attributeDefaults: props.template?.attributeDefaults?.length ? props.template.attributeDefaults : undefined,
+          defaultPackage: props.template?.defaultPackage,
         };
         let response: any;
         try {

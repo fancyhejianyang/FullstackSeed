@@ -336,6 +336,8 @@ async function runOne(key: string) {
       originProvince: props.template?.originProvince || undefined,
       selectedPids: props.template?.selectedPids?.length ? props.template.selectedPids : undefined,
       attributeDefaults: props.template?.attributeDefaults?.length ? props.template.attributeDefaults : undefined,
+      // 模板默认包装尺寸重量：货源没写尺寸重量时由服务端兜底，并记进 defaultedFields
+      defaultPackage: props.template?.defaultPackage,
     };
     let response: any;
     let degraded = false;

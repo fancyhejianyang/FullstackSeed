@@ -39,6 +39,18 @@ export interface PricingRule {
   coefficient: number;
 }
 
+/** 模板级默认包装尺寸重量：货源资料没有尺寸重量时兜底，全 0 表示不兜底。 */
+export interface DefaultPackage {
+  /** cm */
+  length: number;
+  /** cm */
+  width: number;
+  /** cm */
+  height: number;
+  /** g */
+  weight: number;
+}
+
 export interface TemuTemplate {
   id: string;
   name: string;
@@ -65,6 +77,8 @@ export interface TemuTemplate {
   boundCategories: Array<{ cid: string; name: string; path?: string }>;
   /** 轮播图提示词，按第 1 张、第 2 张…顺序 */
   carouselPrompts: Array<{ ratio: string; prompt: string }>;
+  /** 默认包装尺寸重量（cm / g），AI 与货源都没给出时兜底 */
+  defaultPackage: DefaultPackage;
   pricing: PricingRule;
   /** 已勾选的官方属性 pid，用于在商品里优先展示 */
   selectedPids: number[];

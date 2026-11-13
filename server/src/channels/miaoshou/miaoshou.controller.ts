@@ -59,6 +59,8 @@ export class MiaoshouController {
     originProvince?: string;
     attributeDefaults?: Array<{ pid: number; vid: number }>;
     selectedPids?: number[];
+    /** 模板里配的默认包装尺寸重量（cm / g）：货源没写时兜底，记入 defaultedFields */
+    defaultPackage?: { length?: number; width?: number; height?: number; weight?: number };
   }) {
     return this.service.transformToTemu(body);
   }

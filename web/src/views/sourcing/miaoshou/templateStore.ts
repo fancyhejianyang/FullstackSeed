@@ -1,9 +1,12 @@
 import { activateMiaoshouTemplate, listMiaoshouTemplates, saveMiaoshouTemplates } from '@/api/sourcing';
 import { DEFAULT_PRICING } from './pricing';
-import type { TemuTemplate } from './types';
+import type { DefaultPackage, TemuTemplate } from './types';
 
 /** 广东省在妙手产地字典里的地区 ID；省份字段只认这个，不认名字。 */
 const DEFAULT_ORIGIN_PROVINCE = '43000000000006';
+
+/** 默认包装尺寸重量（cm / g）：全 0 表示不兜底。 */
+const DEFAULT_PACKAGE: DefaultPackage = { length: 0, width: 0, height: 0, weight: 0 };
 
 const TEMPLATE_KEY = 'miaoshou.temu.templates.v1';
 const ACTIVE_KEY = 'miaoshou.temu.activeTemplate.v1';
@@ -30,6 +33,7 @@ const SEED_TEMPLATES: TemuTemplate[] = [
       { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
       { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
     ],
+    defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -55,6 +59,7 @@ const SEED_TEMPLATES: TemuTemplate[] = [
       { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
       { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
     ],
+    defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -80,6 +85,7 @@ export function createTemplate(name = '新模板'): TemuTemplate {
     groupName: '通用模板',
     boundCategories: [],
     carouselPrompts: [],
+    defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -88,7 +94,7 @@ export function createTemplate(name = '新模板'): TemuTemplate {
 }
 
 function seeds(): TemuTemplate[] {
-  return SEED_TEMPLATES.map((item) => ({ ...item, pricing: { ...item.pricing } }));
+  return SEED_TEMPLATES.map((item) => ({ ...item, pricing: { ...item.pricing }, defaultPackage: { ...item.defaultPackage } }));
 }
 
 /**
@@ -101,7 +107,8 @@ export function readCachedTemplates(): TemuTemplate[] {
     if (!raw) return seeds();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || !parsed.length) return seeds();
-    return parsed as TemuTemplate[];
+    // 老缓存里没有 defaultPackage 等新字段，统一补默认值再用，避免界面拿到 undefined
+    return normalizeList(parsed);
   } catch {
     return seeds();
   }
@@ -124,6 +131,7 @@ function normalizeList(list: unknown): TemuTemplate[] {
     ...createTemplate(String(row.name ?? '模板')),
     ...(row as unknown as Partial<TemuTemplate>),
     pricing: { ...DEFAULT_PRICING, ...((row.pricing as Partial<TemuTemplate['pricing']>) ?? {}) },
+    defaultPackage: { ...DEFAULT_PACKAGE, ...((row.defaultPackage as Partial<DefaultPackage>) ?? {}) },
     selectedPids: Array.isArray(row.selectedPids) ? (row.selectedPids as number[]) : [],
     attributeDefaults: Array.isArray(row.attributeDefaults)
       ? (row.attributeDefaults as Array<{ pid: number; vid: number }>).filter((item) => Number(item?.pid) > 0 && Number(item?.vid) > 0)

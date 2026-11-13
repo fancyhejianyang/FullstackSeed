@@ -66,6 +66,14 @@ export class MiaoshouTemuTemplate {
   @Column({ type: 'json', nullable: true })
   carouselPrompts: Array<{ ratio: string; prompt: string }> | null;
 
+  /**
+   * 默认包装尺寸与重量（cm / g）：货源资料确实没写尺寸重量时用它兜底，
+   * 兜了哪些 SKU 字段会记进 defaultedFields，前台能看出这是模板值不是采集值。
+   * 全 0 表示不兜底。
+   */
+  @Column({ type: 'json', nullable: true })
+  defaultPackage: { length: number; width: number; height: number; weight: number } | null;
+
   @Column({ type: 'json', nullable: true })
   pricing: Record<string, unknown> | null;
 

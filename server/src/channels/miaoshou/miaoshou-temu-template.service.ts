@@ -14,6 +14,9 @@ const DEFAULT_PRICING = {
   coefficient: 0.6,
 };
 
+/** 默认包装尺寸重量（cm / g）。全 0 = 不兜底，保持"资料缺失就留缺项"的旧行为。 */
+const DEFAULT_PACKAGE = { length: 0, width: 0, height: 0, weight: 0 };
+
 /** 两个真实妙手 Temu 类目（12140 雕像摆件、1014 笔筒），空表时自动种入。 */
 const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
   {
@@ -75,6 +78,7 @@ export interface TemuTemplateInput {
   groupName?: string;
   boundCategories?: Array<{ cid: string; name: string; path?: string }> | null;
   carouselPrompts?: Array<{ ratio: string; prompt: string }> | null;
+  defaultPackage?: { length?: number; width?: number; height?: number; weight?: number } | null;
   pricing?: Record<string, unknown> | null;
   selectedPids?: number[] | null;
   attributeDefaults?: Array<{ pid: number; vid: number }> | null;
@@ -143,6 +147,7 @@ export class MiaoshouTemuTemplateService {
         isActive: index === 0,
         sortOrder: index,
         pricing: { ...DEFAULT_PRICING },
+        defaultPackage: { ...DEFAULT_PACKAGE },
         selectedPids: [],
         attributeDefaults: [],
         updatedAt: new Date(),
@@ -155,6 +160,21 @@ export class MiaoshouTemuTemplateService {
   private async applyActive(id: string) {
     await this.repo.createQueryBuilder().update().set({ isActive: false }).where('isActive = :flag', { flag: true }).execute();
     await this.repo.update({ id }, { isActive: true });
+  }
+
+  /** 兜底尺寸只收正数，并做量纲防护：厘米不超过 500、克不超过 100000。 */
+  private normalizePackage(input?: { length?: number; width?: number; height?: number; weight?: number } | null) {
+    const pick = (value: unknown, max: number) => {
+      const num = Number(value);
+      if (!Number.isFinite(num) || num <= 0) return 0;
+      return Math.round(Math.min(num, max) * 100) / 100;
+    };
+    return {
+      length: pick(input?.length, 500),
+      width: pick(input?.width, 500),
+      height: pick(input?.height, 500),
+      weight: pick(input?.weight, 100000),
+    };
   }
 
   private toEntity(id: string, input: TemuTemplateInput, index: number): MiaoshouTemuTemplate {
@@ -186,6 +206,7 @@ export class MiaoshouTemuTemplateService {
           .slice(0, 20)
         : [],
       pricing: input.pricing && typeof input.pricing === 'object' ? input.pricing : { ...DEFAULT_PRICING },
+      defaultPackage: this.normalizePackage(input.defaultPackage),
       selectedPids: Array.isArray(input.selectedPids) ? input.selectedPids.map(Number).filter((pid) => Number.isFinite(pid) && pid > 0) : [],
       attributeDefaults: Array.isArray(input.attributeDefaults)
         ? input.attributeDefaults
@@ -217,6 +238,7 @@ export class MiaoshouTemuTemplateService {
       boundCategories: Array.isArray(row.boundCategories) ? row.boundCategories : [],
       carouselPrompts: Array.isArray(row.carouselPrompts) ? row.carouselPrompts : [],
       pricing: { ...DEFAULT_PRICING, ...(row.pricing ?? {}) },
+      defaultPackage: this.normalizePackage(row.defaultPackage),
       selectedPids: row.selectedPids ?? [],
       attributeDefaults: Array.isArray(row.attributeDefaults) ? row.attributeDefaults : [],
       updatedAt: row.updatedAt instanceof Date ? row.updatedAt.getTime() : Date.now(),

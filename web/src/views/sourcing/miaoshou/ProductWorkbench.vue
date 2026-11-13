@@ -308,6 +308,8 @@ async function runAi() {
       // 模板勾选的属性让 AI 重点输出；配了默认值的，AI 判断不出来就按默认值补。
       selectedPids: props.template?.selectedPids?.length ? props.template.selectedPids : undefined,
       attributeDefaults: props.template?.attributeDefaults?.length ? props.template.attributeDefaults : undefined,
+      // 模板默认包装尺寸重量：AI 判断不出来时兜底，服务端会记进 defaultedFields
+      defaultPackage: props.template?.defaultPackage,
     });
     const body: any = (response as any)?.data ?? response;
     const info = body?.siteCollectItemInfo ?? (response as any)?.siteCollectItemInfo ?? body;

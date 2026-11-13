@@ -527,6 +527,21 @@ watch(originCountries, () => { alignOrigin(); });
         <div class="card-head"><h4>包装模板</h4><span class="hint">官方属性里的包装字段一起核</span></div>
         <el-input v-model="active.packageNote" type="textarea" :rows="6" placeholder="包装尺寸与重量的填写规则，缺失时怎么处理" @change="touch" />
         <p class="hint">包装信息仍以采集资料与妙手官方规则为准，这里只写填写口径。</p>
+
+        <div class="card-head sub">
+          <h4>默认包装尺寸 / 重量</h4>
+          <span class="hint">资料没写时兜底，留 0 不兜底</span>
+        </div>
+        <div class="price-body">
+          <label>长（cm）<el-input-number v-model="active.defaultPackage.length" :min="0" :max="500" :precision="2" size="small" @change="touch" /></label>
+          <label>宽（cm）<el-input-number v-model="active.defaultPackage.width" :min="0" :max="500" :precision="2" size="small" @change="touch" /></label>
+          <label>高（cm）<el-input-number v-model="active.defaultPackage.height" :min="0" :max="500" :precision="2" size="small" @change="touch" /></label>
+          <label>重量（g）<el-input-number v-model="active.defaultPackage.weight" :min="0" :max="100000" :precision="0" size="small" @change="touch" /></label>
+        </div>
+        <p class="hint">
+          只补 SKU 里空着的字段，不覆盖 AI 从采集资料读到的真实值；补了哪些字段会记进 `defaultedFields`，
+          在「完整数据」里可查。四项全为 0 时保持旧行为：资料缺尺寸重量就留缺项。
+        </p>
       </div>
 
       <div v-else class="card">

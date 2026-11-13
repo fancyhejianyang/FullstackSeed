@@ -1,5 +1,24 @@
 # CHANGELOG
 
+### 2026-11-13 模板级默认包装尺寸 / 重量兜底
+
+上一版把 1688 的属性表、详情、规格都采回来了，但货源页面本身没写尺寸重量时（只有主图或短描述的
+商品），AI 仍然只能留缺项，写入前还得人工补。现在给模板加一组默认包装值，作为最后一道兜底：
+
+- **模板新增 `defaultPackage`**（json 列，`{ length, width, height, weight }`，单位 cm / g）：
+  服务端只收正数并做量纲防护（长宽高 ≤500cm、重量 ≤100000g），四项全 0 表示不兜底、保持旧行为。
+- **兜底发生在 AI 转换之后**：只填 SKU 里空着的 `length/width/height/weight`，不覆盖模型从采集
+  资料读到的真实值；补了哪些字段逐条记进 `defaultedFields`（如 `skuMap.0:1.weight`），
+  同时把对应条目从 `missingFields` 移除，避免"明明填了还提示缺项"。
+- **三个入口都会带上默认值**：批量处理台、单商品工作台、以图建品，转换请求统一传
+  `defaultPackage`；模板面板「包装模板」下新增四个数值输入与填写口径说明。
+- **前台可核对**：快速预览新增「模板兜底」一行，列出按模板补了哪些字段（中文化标签），
+  运营能区分"采集来的"与"模板兜的"。
+- 验证：`npm run build`（server，含实体列校验）与 `npm run type-check`（web）均通过。
+  默认值全 0 时行为与旧版一致；设置后原本只剩尺寸重量缺项的商品应直接变为可写入（待真实数据验证）。
+- 修改文件：`server/src/channels/miaoshou/{entities/miaoshou-temu-template.entity.ts,miaoshou-temu-template.service.ts,miaoshou-temu-full.service.ts,miaoshou.controller.ts}`、
+  `web/src/views/sourcing/miaoshou/{types.ts,templateStore.ts,AiTemplatePanel.vue,ProductTable.vue,ProductWorkbench.vue,ImageBuild.vue,PreviewDialog.vue}`、本文件。
+
 ### 2026-11-13 采集资料补齐：AI 按货源事实填全 Temu 上架数据（价格仍人工）
 
 之前同一套 AI 转换，妙手采集箱的商品能填得比较全，1688 采集来的商品却总是缺尺寸、重量、材质——

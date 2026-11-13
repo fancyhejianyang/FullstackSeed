@@ -48,6 +48,9 @@ const attributes = computed(() => {
 });
 const shownAttributes = computed(() => (showAllAttributes.value ? attributes.value : attributes.value.slice(0, 4)));
 const missingFields = computed<string[]>(() => (Array.isArray(props.info?.missingFields) ? props.info!.missingFields : []));
+/** 服务端按模板默认包装尺寸/重量补齐的字段，摊开给运营确认，避免把兜底值当采集值。 */
+const defaultedFields = computed<string[]>(() => (Array.isArray(props.info?.defaultedFields) ? props.info!.defaultedFields : []));
+const defaultedText = computed(() => defaultedFields.value.slice(0, 4).map(missingLabel).join('、') + (defaultedFields.value.length > 4 ? ' …' : ''));
 
 const firstSku = computed(() => {
   const map = props.info?.skuMap;
@@ -163,6 +166,10 @@ function step(delta: number) {
             <div class="attr"><span>尺寸</span><b>{{ packageSize }}</b></div>
             <div class="attr"><span>重量</span><b>{{ packageWeight }}</b></div>
           </div>
+        </div>
+        <div v-if="defaultedFields.length" class="row">
+          <div class="label">模板兜底</div>
+          <div class="value muted">{{ defaultedFields.length }} 项按模板默认值补齐：{{ defaultedText }}</div>
         </div>
         <div class="row">
           <el-button v-if="attributes.length > 4" text type="primary" size="small" @click="showAllAttributes = !showAllAttributes">

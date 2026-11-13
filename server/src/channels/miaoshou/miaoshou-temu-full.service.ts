@@ -703,6 +703,8 @@ export class MiaoshouTemuFullService {
     attributeDefaults?: Array<{ pid: number; vid: number }>;
     /** 模板里勾选的属性：作为"必须输出"的提示，缺了仍会被必填校验兜住。 */
     selectedPids?: number[];
+    /** 模板里配的默认包装尺寸重量（cm / g）：货源资料没有尺寸重量时兜底 */
+    defaultPackage?: { length?: number; width?: number; height?: number; weight?: number };
   }) {
     if (!Number.isInteger(payload.aiConfigId) || !payload.sourceData || typeof payload.sourceData !== 'object') {
       throw new BadRequestException('请提供 AI 配置和商品采集资料');
@@ -802,6 +804,7 @@ export class MiaoshouTemuFullService {
       await this.loadOriginCountries().catch(() => []),
       payload.attributeDefaults,
       { country: payload.originCountry, province: payload.originProvince },
+      payload.defaultPackage,
     );
     return { siteCollectItemInfo: normalized };
   }
@@ -939,6 +942,7 @@ export class MiaoshouTemuFullService {
     originCountries: OriginCountry[] = [],
     attributeDefaults: Array<{ pid: number; vid: number }> = [],
     originFallback: { country?: string; province?: string } = {},
+    defaultPackage: { length?: number; width?: number; height?: number; weight?: number } | null = null,
   ) {
     // 产地先归一：国家折成 ISO 两位码，省份折成妙手地区 ID；
     // 后面的必填判定要按折算后的值判断，否则拿到中文省份名会误判成"没填"。
@@ -1105,6 +1109,9 @@ export class MiaoshouTemuFullService {
       Array.isArray(source.specOptions) ? (source.specOptions as string[]) : [],
     );
     const normalizedSkuMap = this.normalizeSkuMeasures(skuContract.skuMap);
+    // 模板默认包装尺寸重量兜底：资料与模型都没给出尺寸重量时按模板值填，
+    // 兜了哪些字段记进 defaultedFields，前台能区分"采集来的"和"模板兜的"。
+    const packageDefaulted = this.fillPackageDefaults(normalizedSkuMap, defaultPackage);
     // 模型有时把已经填好的 SKU 字段也列进缺项（尤其长宽高），按实际值清一次，
     // 否则人工会被永远补不完的缺项卡住。
     for (const field of [...missing]) {
@@ -1124,7 +1131,7 @@ export class MiaoshouTemuFullService {
       missingFields: [...missing],
     };
     // 妙手把这几项做成必填，模型经常不给；按最保守的默认值补齐并如实记账，别假装是模型推出来的。
-    const defaulted: string[] = [...defaultedAttributeFields, ...skuContract.added];
+    const defaulted: string[] = [...defaultedAttributeFields, ...skuContract.added, ...packageDefaulted];
     if (normalized.outerPackageShape === undefined || normalized.outerPackageShape === null || normalized.outerPackageShape === '') {
       normalized.outerPackageShape = 1; // 长方体
       defaulted.push('outerPackageShape');
@@ -1339,6 +1346,32 @@ export class MiaoshouTemuFullService {
       out[key] = row;
     }
     return out;
+  }
+
+  /**
+   * 模板默认包装尺寸重量兜底。
+   *
+   * 只填空值，不覆盖模型或采集资料已经给出的真实值；
+   * 返回被兜底的字段名，供 defaultedFields 逐条记账（例如 `skuMap.0:1.weight`）。
+   */
+  private fillPackageDefaults(
+    skuMap: Record<string, unknown>,
+    input: { length?: number; width?: number; height?: number; weight?: number } | null,
+  ): string[] {
+    if (!input) return [];
+    const fields: string[] = [];
+    for (const [key, value] of Object.entries(skuMap ?? {})) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const row = value as Record<string, unknown>;
+      for (const field of ['length', 'width', 'height', 'weight'] as const) {
+        const fallback = Number(input[field]);
+        if (!Number.isFinite(fallback) || fallback <= 0) continue;
+        if (String(row[field] ?? '').trim() !== '') continue;
+        row[field] = String(fallback);
+        fields.push(`skuMap.${key}.${field}`);
+      }
+    }
+    return fields;
   }
 
   /** 把带单位的度量折成目标单位下的数字字符串；认不出来返回空串，不猜。 */
