@@ -864,9 +864,15 @@ export class KnowledgeAiProvidersService {
       throw new BadRequestException('该大模型账号未配置密钥');
     }
 
+    // 视觉调用必须落在「视觉模型目录」里。调用方传的多半是内容创作配置的模型
+    // （往往是为了文本质量挑的纯文本模型），直接沿用会让 visionModels 形同虚设：
+    // 比如 deepseek-v4-pro 只接文本，带图必然失败，而目录里配的 deepseek-flash 是支持图片的。
+    // 所以：传进来的模型在视觉目录里才用它，否则取视觉目录第一项。
+    const visionModels = this.parseModels(provider.visionModels);
+    const requested = payload.model?.trim();
     const model = this.resolveModel(
       this.joinModelTexts(provider.visionModels, provider.models),
-      payload.model,
+      requested && visionModels.some((item) => item.code === requested) ? requested : visionModels[0]?.code,
     );
     return {
       providerId: provider.id,
