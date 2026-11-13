@@ -48,7 +48,10 @@ document.getElementById('test').addEventListener('click', async () => {
   button.disabled = true;
   state.textContent = '正在测试连接…';
   try {
-    const { url, token } = readForm();
+    const { url, parsed, token } = readForm();
+    // 未授权过该地址时先申请权限，否则 fetch 会被 CORS 挡掉
+    const granted = await chrome.permissions.request({ origins: [`${parsed.protocol}//${parsed.host}/*`] }).catch(() => true);
+    if (!granted) throw new Error('需要允许插件连接此 FullstackSeed 地址');
     const client = await FS1688.payload();
     // 设备名可能含中文，HTTP 头只允许 ASCII，所以走查询参数
     const label = encodeURIComponent(FS1688.describe(client));
