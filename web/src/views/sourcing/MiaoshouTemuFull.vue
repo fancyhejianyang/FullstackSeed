@@ -149,7 +149,28 @@ async function loadAiConfigs() {
   } finally {
     configLoading.value = false;
   }
+  seedDefaultAiConfigs();
   warnStaleConfig();
+}
+
+/**
+ * 本地还没存过配置时先挑一个能用的，避免「后台已经建好配置、工作台却一直显示未配置」。
+ * 图片生成优先挑支持参考图的，补图/换背景才不会到用的时候才失败；用户随时可在系统设置里改。
+ */
+function seedDefaultAiConfigs() {
+  const next: WorkbenchSettings = { ...settings.value };
+  if (!next.aiConfigId) {
+    const hit = contentConfigs.value.find((item) => item.isEnabled);
+    if (hit) next.aiConfigId = Number(hit.id);
+  }
+  if (!next.imageAiConfigId) {
+    const usable = imageConfigs.value.filter((item) => item.isEnabled);
+    const hit = usable.find((item) => item.supportsImageToImage) ?? usable[0];
+    if (hit) next.imageAiConfigId = Number(hit.id);
+  }
+  if (next.aiConfigId !== settings.value.aiConfigId || next.imageAiConfigId !== settings.value.imageAiConfigId) {
+    saveWorkbenchSettings(next);
+  }
 }
 
 /** 本地存着的配置 ID 可能已被删掉或停用，明确提示而不是让下拉显示空白。 */
