@@ -6,6 +6,7 @@ const SKU_FIELDS: Record<string, string> = { length: '长', width: '宽', height
 
 export function missingLabel(field: string): string {
   if (!field) return '';
+  if (field === '__galleryMin5') return '轮播图至少 5 张（当前不足）';
   if (field === 'productOriginProvince') return '产地省份';
   if (field === 'productOriginCountry') return '产地国家';
   if (field === 'outerPackageImgUrls') return '外包装图';

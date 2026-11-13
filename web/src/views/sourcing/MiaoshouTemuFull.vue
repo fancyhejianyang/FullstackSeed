@@ -20,7 +20,7 @@ import {
   saveSettings,
   type WorkbenchSettings,
 } from './miaoshou/templateStore';
-import type { TemuTemplate, WriteRecord } from './miaoshou/types';
+import type { TemuTemplate, WorkRow, WriteRecord } from './miaoshou/types';
 
 type ViewKey = 'table' | 'image' | 'template' | 'records' | 'editor';
 
@@ -117,8 +117,9 @@ function onWrote() {
   recordsTicket.value += 1;
 }
 
-function openEditor(row: MiaoshouFullItem) {
-  editorRow.value = row;
+function openEditor(row: WorkRow) {
+  // 编辑页只服务妙手采集箱商品；1688 行在列表里走「数据集」查看，不进编辑页
+  editorRow.value = row.raw as MiaoshouFullItem;
   view.value = 'editor';
 }
 

@@ -49,6 +49,7 @@ export class MiaoshouController {
     aiConfigId: number;
     shopId?: number;
     sourceData: Record<string, unknown>;
+    sourceType?: 'miaoshou' | 'ali1688';
     imageUrls?: string[];
     categoryId?: string;
     titleRule?: string;

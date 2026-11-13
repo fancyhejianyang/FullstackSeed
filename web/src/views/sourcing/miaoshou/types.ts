@@ -1,6 +1,29 @@
 /** 价格模式：不设置 / 固定价 / 区间价 / 公式价。 */
 export type PricingMode = 'none' | 'fixed' | 'range' | 'formula';
 
+/**
+ * 商品处理台的一行。妙手采集箱和 1688 采集库的字段完全不同，
+ * 列表层统一收敛成这个形状，处理队列与写入流程就能共用一套逻辑。
+ */
+export type WorkRowKind = 'miaoshou' | 'ali1688';
+
+export interface WorkRow {
+  /** 行唯一键：妙手用 itemId-boxDetailId，1688 用 ali-offerId */
+  key: string;
+  kind: WorkRowKind;
+  /** 妙手是全托箱明细 ID，1688 是 offerId */
+  id: number;
+  title: string;
+  images: string[];
+  /** 发布要用的店铺；1688 商品还没认领，取当前选择的店铺 */
+  shopIds: number[];
+  updatedAt: number;
+  /** 原始行数据，进编辑页/查数据时用 */
+  raw: Record<string, any>;
+  /** 送 AI 的货源资料（1688 才有独立 payload，妙手行按需拉详情） */
+  payload: Record<string, any> | null;
+}
+
 export interface PricingRule {
   mode: PricingMode;
   fixedPrice: number;

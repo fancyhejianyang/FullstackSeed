@@ -47,7 +47,20 @@ export class MiaoshouTemuFullService {
   shops(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.shops, body); }
   items(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.items, body); }
   categories(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.categories, body); }
-  categoryRules(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.categoryRules, body); }
+  /**
+   * 类目官方规则。
+   *
+   * 前端读一次、写入时 loadProductRules 又要读一次，两次落在同一秒就会撞妙手的
+   * 「每秒 1 次」限流。这里读到就顺手进缓存，写入链路直接复用同一份。
+   */
+  async categoryRules(body: Record<string, unknown>) {
+    const raw = await this.client.post<Record<string, unknown>>(MIAOSHOU_FULL.categoryRules, body);
+    const cid = String(body?.cid ?? '').trim();
+    const payload = ((raw?.data ?? raw) ?? {}) as Record<string, unknown>;
+    const rules = Array.isArray(payload?.productAttributeRules) ? (payload.productAttributeRules as Record<string, any>[]) : [];
+    if (cid && rules.length) this.ruleCache.set(cid, { at: Date.now(), rules });
+    return raw;
+  }
   itemOptions(body: Record<string, unknown> = {}) { return this.client.post(MIAOSHOU_FULL.itemOptions, body); }
   originOptions(body: Record<string, unknown> = {}) { return this.client.post(MIAOSHOU_FULL.originOptions, body); }
   create(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.create, body); }
@@ -434,9 +447,104 @@ export class MiaoshouTemuFullService {
     return trimmed;
   }
 
+  /**
+   * 1688（含浏览器插件）采集下来的是「搜索摘要 + 原始快照」，字段口径和妙手公共采集箱不同。
+   * 送给模型前先折成妙手同形状的货源资料，模型看到的输入就和采集箱商品一致，
+   * 转换质量才可控；否则同一套 prompt 要同时兼容两种结构，缺项会明显变多。
+   */
+  private normalizeSourcingSource(source: Record<string, unknown>): Record<string, unknown> {
+    const body = (source ?? {}) as Record<string, any>;
+    // 两种入参都兼容：采集表整行（带 productData）或 productData 本身
+    const data = (body.productData && typeof body.productData === 'object' ? body.productData : body) as Record<string, any>;
+    const snapshot = (data.raw && typeof data.raw === 'object' ? data.raw : {}) as Record<string, any>;
+
+    const title = String(data.title ?? body.title ?? '').trim();
+    const titleTrans = String(data.titleTrans ?? '').trim();
+    const offerId = String(data.offerId ?? body.offerId ?? snapshot.offerId ?? '').trim();
+    const price = (data.price && typeof data.price === 'object' ? data.price : {}) as Record<string, any>;
+    const collectPrice = Number(price.consignPrice ?? price.promotionPrice ?? price.price ?? snapshot.price ?? 0) || 0;
+
+    // 插件里 h1/og:title 偶尔抓到的是公司名，这类标题对建品没用，退回页面标题
+    const cleanTitle = (value: unknown) => String(value ?? '')
+      .replace(/\s*[-_|]\s*(阿里巴巴|1688).*$/i, '')
+      .replace(/^\s*【[^】]{1,20}】\s*/, '')
+      .trim();
+    const pageTitle = cleanTitle(snapshot.pageTitle);
+    const looksLikeCompany = (value: string) => !value || value.length < 6 || /(有限公司|有限责任公司|股份公司|工厂|厂|商行|经营部|贸易商)$/.test(value);
+    const productTitle = looksLikeCompany(cleanTitle(title)) && pageTitle ? pageTitle : cleanTitle(title);
+
+    // 图片：主图 + 快照里能挖到的轮播/详情图；占位 svg 与几十像素的缩略图要剔掉，
+    // 否则妙手拿到的是一张 15×8 的图标，商品页直接没图。
+    const images: string[] = [];
+    const isPlaceholder = (url: string) => {
+      if (/\.svg(\?|#|$)/i.test(url)) return true;
+      const tps = url.match(/tps-(\d+)-(\d+)/i);
+      return Boolean(tps && (Number(tps[1]) < 120 || Number(tps[2]) < 120));
+    };
+    const pushImage = (value: unknown) => {
+      if (typeof value === 'string') {
+        if (/^https?:\/\//i.test(value) && !isPlaceholder(value) && !images.includes(value)) images.push(value);
+      } else if (Array.isArray(value)) {
+        value.forEach(pushImage);
+      } else if (value && typeof value === 'object') {
+        const item = value as Record<string, unknown>;
+        pushImage(item.imageUrl ?? item.url ?? item.original ?? item.fullPathImageURI ?? item.imageURI);
+      }
+    };
+    pushImage(body.imageUrl);
+    pushImage(data.imageUrl);
+    for (const key of ['images', 'imageUrls', 'imageList', 'gallery', 'carousel', 'detailImages', 'skuImages']) {
+      pushImage(snapshot[key]);
+    }
+
+    // SKU：采集到的规格文本一条一个 SKU，规格名放在 specText 上，
+    // 由 applyCategoryRules 里的 ensureSkuContract 统一重排成妙手要的 `${specId}:${序号}` 结构。
+    // 尺寸重量一律留空进缺项，不替用户编数字。
+    const skuInfo = Array.isArray(snapshot.skuInfo) ? snapshot.skuInfo : Array.isArray(data.skuInfo) ? data.skuInfo : [];
+    const skuAttrs = Array.isArray(snapshot.skuAttrs) ? snapshot.skuAttrs.map((item: unknown) => String(item ?? '').trim()).filter(Boolean) : [];
+    const specOptions = (skuInfo.length
+      ? skuInfo.map((sku: unknown) => String((sku as Record<string, any>)?.specAttrs ?? (sku as Record<string, any>)?.spec ?? '').trim())
+      : skuAttrs).filter(Boolean).slice(0, 30);
+    const skuMap: Record<string, Record<string, unknown>> = {};
+    const skuRows = specOptions.length ? specOptions : ['标准'];
+    skuRows.forEach((specText, index) => {
+      const info = skuInfo[index] as Record<string, any> | undefined;
+      skuMap[`0:${index}`] = {
+        itemNum: offerId ? `${offerId}-${index + 1}` : `SKU${index + 1}`,
+        imgUrl: String(info?.imageUrl ?? images[0] ?? '') || null,
+        price: String(Number(info?.price ?? info?.consignPrice ?? 0) || collectPrice || ''),
+        length: '', width: '', height: '', weight: '', netWeight: null,
+        specText: specText || undefined,
+      };
+    });
+
+    const supplier = (data.supplier && typeof data.supplier === 'object' ? data.supplier : {}) as Record<string, any>;
+
+    return {
+      ...data,
+      title: productTitle || titleTrans || (offerId ? `1688商品 ${offerId}` : '1688商品'),
+      titleTrans: titleTrans || undefined,
+      itemNum: offerId || undefined,
+      detailUrl: String(data.detailUrl ?? body.detailUrl ?? snapshot.sourcePage ?? '') || undefined,
+      price: collectPrice || undefined,
+      imgUrls: images,
+      skuMap,
+      /** 采集到的规格文本：只用于让模型把「多规格可选」写进标题，不生成多个 SKU */
+      specOptions: specOptions.length > 1 ? specOptions : undefined,
+      attributes: [],
+      saleAttributes: [],
+      sourceType: 'ali1688',
+      sourceOfferId: offerId || undefined,
+      sourceSupplier: String(supplier.companyName ?? snapshot.companyName ?? '') || undefined,
+      sourceNote: images.length ? undefined : '采集记录里没有可用商品图，写入前请先补图',
+    };
+  }
+
   async transformToTemu(payload: {
     aiConfigId: number;
     sourceData: Record<string, unknown>;
+    /** 货源类型：miaoshou（妙手采集箱，默认）或 ali1688（1688 采集库） */
+    sourceType?: 'miaoshou' | 'ali1688';
     imageUrls?: string[];
     shopId?: number;
     site?: string;
@@ -458,6 +566,8 @@ export class MiaoshouTemuFullService {
     if (!Number.isInteger(payload.aiConfigId) || !payload.sourceData || typeof payload.sourceData !== 'object') {
       throw new BadRequestException('请提供 AI 配置和商品采集资料');
     }
+    // 1688 采集数据的字段口径和采集箱不同，先归一化再往下走
+    const sourceData = payload.sourceType === 'ali1688' ? this.normalizeSourcingSource(payload.sourceData) : payload.sourceData;
     const config = await this.aiConfigs.findUsableContentCreationConfig(payload.aiConfigId);
     const imageUrls = (payload.imageUrls ?? []).filter((url) => /^https:\/\//i.test(url));
     let imageFacts = '';
@@ -478,7 +588,7 @@ export class MiaoshouTemuFullService {
         throw new BadRequestException(`商品图片识别不可用：${reason}。可改用支持识图的模型账号，或不选图片只按文本资料转换。`);
       }
     }
-    const sourceText = this.collectSourceText(payload.sourceData);
+    const sourceText = this.collectSourceText(sourceData);
     // 模板指定了类目就直接用，省掉一次模型选类目的调用（约 30-60 秒）。
     const fixedCategoryId = /^\d+$/.test(String(payload.categoryId ?? '').trim()) ? String(payload.categoryId).trim() : '';
     const categoryId = fixedCategoryId || await this.selectCategoryCid(config, await this.loadCategoryNodes(), sourceText, imageFacts);
@@ -502,7 +612,7 @@ export class MiaoshouTemuFullService {
           collectBoxDetailShopList: [{ shopId: 'number', site: 'string' }], title: 'string', multiLanguageTitleMap: {}, itemNum: 'string', productOriginCountry: 'string', productOriginProvince: 'string|null', imgUrls: ['https URL'], isBasePlate: '0|1|2', outerPackageShape: 'enum', outerPackageType: 'enum', outerPackageImgUrls: ['https URL'], goodsLayerDecorationReqs: [{ type: 'image|text', content: {} }], cid: 'string', attributes: [], saleAttributes: [], skuMap: { '<sku-key>': { itemNum: 'string', length: 'cm', width: 'cm', height: 'cm', imgUrl: 'https URL', price: '', weight: 'grams', netWeight: 'grams|null' } }, manufacturingLocationRegionShortNameList: ['string'], missingFields: ['string'], priceFields: ['skuMap.*.price'],
         },
       },
-      sourceData: payload.sourceData,
+      sourceData,
       selectedCategoryId: categoryId,
       categoryRules,
       itemOptions: options,
@@ -749,6 +859,22 @@ export class MiaoshouTemuFullService {
       }
     }
 
+    // 条件属性是双向的：showCondition 只说"父属性取某值时子属性可见"，
+    // 反过来子属性一旦有值，父属性也必须落在允许取值上，否则妙手直接拒。
+    const ensured = this.ensureParentAttributes(
+      attributes.map((attr) => ({
+        pid: Number(attr.pid),
+        vid: Number(attr.vid),
+        name: String(attr.name ?? ''),
+        value: String(attr.value ?? ''),
+      })),
+      productRules,
+    );
+    if (ensured.added.length) {
+      attributes.splice(0, attributes.length, ...ensured.attributes);
+      defaultedAttributeFields.push(...ensured.added);
+    }
+
     const saleIndex = new Map<number, string>();
     for (const rule of saleRules) {
       const specId = Number(rule.parentSpecId);
@@ -789,13 +915,15 @@ export class MiaoshouTemuFullService {
       productIndex,
     );
     const notApplicable = this.notApplicableRuleNames(attributes);
+    // "适用性"要按属性值的 parentVidList 判，不能只看 showCondition（多数类目里它是 null）
+    const chosenVids = new Set(attributes.map((attribute) => Number(attribute.vid)));
     // 模型经常把"当前不适用"的条件属性也列成缺项（选了金属材料却报木材类型），
     // 这里按可见性把这类假缺项剔掉，否则人工会被永远补不完的字段卡住。
     for (const field of [...missing]) {
       const name = field.replace(/^attributes\./, '');
       const rule = productRules.find((item) => String(item.name) === name);
       if (!rule) continue;
-      if (!this.isAttributeVisible(rule, chosenByRef) || notApplicable.has(name)) {
+      if (!this.isAttributeVisible(rule, chosenByRef) || !this.isRuleApplicable(rule, chosenVids) || notApplicable.has(name)) {
         missing.delete(field);
         missing.delete(`attributes.${name}`);
       }
@@ -805,6 +933,7 @@ export class MiaoshouTemuFullService {
       // 条件属性不满足展示条件时，平台本身就不要求填；
       // 商品明确"不带电池/无需接电"时，相关电池与电气属性同样不适用。
       if (!this.isAttributeVisible(rule, chosenByRef)) continue;
+      if (!this.isRuleApplicable(rule, chosenVids)) continue;
       if (notApplicable.has(String(rule.name))) continue;
       const pid = Number(rule.pid);
       if (!attributes.some((attribute) => attribute.pid === pid)) missing.add(`attributes.${rule.name}`);
@@ -812,15 +941,27 @@ export class MiaoshouTemuFullService {
     // Temu 现行规则：产地为中国时必须选到省份，否则发布任务会失败。
     if (this.requiresChinaProvince(source)) missing.add('productOriginProvince');
 
+    // 妙手要求轮播图至少 5 张，少一张直接拒；这里提前记缺项，别等写入才失败。
+    const galleryCount = Array.isArray(source.imgUrls) ? (source.imgUrls as string[]).filter(Boolean).length : 0;
+    if (galleryCount > 0 && galleryCount < 5) missing.add('__galleryMin5');
+
+    // SKU 契约：类目有销售属性时，规格名和 SKU 分类必须一起给全
+    const skuContract = this.ensureSkuContract(
+      (source.skuMap ?? {}) as Record<string, unknown>,
+      saleRules,
+      Array.isArray(source.specOptions) ? (source.specOptions as string[]) : [],
+    );
+
     const normalized: Record<string, unknown> = {
       ...source,
       cid: String(categoryId),
       attributes,
-      saleAttributes,
+      skuMap: skuContract.skuMap,
+      saleAttributes: skuContract.saleAttributes.length ? skuContract.saleAttributes : saleAttributes,
       missingFields: [...missing],
     };
     // 妙手把这几项做成必填，模型经常不给；按最保守的默认值补齐并如实记账，别假装是模型推出来的。
-    const defaulted: string[] = [...defaultedAttributeFields];
+    const defaulted: string[] = [...defaultedAttributeFields, ...skuContract.added];
     if (normalized.outerPackageShape === undefined || normalized.outerPackageShape === null || normalized.outerPackageShape === '') {
       normalized.outerPackageShape = 1; // 长方体
       defaulted.push('outerPackageShape');
@@ -897,6 +1038,26 @@ export class MiaoshouTemuFullService {
   }
 
   /**
+   * 属性是否适用于当前商品。
+   *
+   * 妙手把"这个值在什么条件下可选"记在**属性值**的 parentVidList 上：
+   * 「木材类型」的所有取值都要求「材料 = 木材」，商品材料是金属时整条属性都不适用，
+   * 但模型仍会把它列成缺项，人工永远补不完。
+   *
+   * 判断口径：只要存在一个取值不依赖父取值（或依赖已被满足），这条属性就适用。
+   * 「与食品接触部位材质」里有"不适用/无"这类无条件取值，所以仍会被正确判为必填。
+   */
+  private isRuleApplicable(rule: Record<string, any> | undefined, chosenVids: Set<number>): boolean {
+    const values = Array.isArray(rule?.values) ? rule.values : [];
+    if (!values.length) return true;
+    return values.some((value: Record<string, any>) => {
+      const parents = Array.isArray(value?.parentVidList) ? (value.parentVidList as unknown[]).map(Number) : [];
+      if (!parents.length) return true;
+      return parents.every((vid: number) => chosenVids.has(vid));
+    });
+  }
+
+  /**
    * 平台把一批电气属性标成必填，但商品明确"不带电池 / 无需接电"时它们并不适用；
    * 例如雕像摆件的类目规则里也挂着电池容量，不豁免就永远补不完。
    */
@@ -944,6 +1105,15 @@ export class MiaoshouTemuFullService {
     // 妙手要求 attributes 回传"完整规则对象 + 选中的 values"，只给 pid/vid 会被判必填缺失。
     const rules = await this.loadProductRules(cid);
     const images = Array.isArray(item.imgUrls) ? (item.imgUrls as string[]) : [];
+    // 工作台上手改 SKU 时可能丢分类字段，写入前只补字段、不重排键（避免覆盖已生成好的规格名）
+    const skuFilled = this.ensureSkuContract((officialInfo.skuMap ?? {}) as Record<string, unknown>, [], []);
+    // 工作台上手改属性时也可能漏掉父属性，写入前再兜一次
+    const ensured = this.ensureParentAttributes(
+      (Array.isArray(item.attributes) ? (item.attributes as Record<string, any>[]) : [])
+        .map((attr) => ({ pid: Number(attr.pid), vid: Number(attr.vid), name: attr.name, value: attr.value }))
+        .filter((attr) => attr.pid > 0 && attr.vid > 0),
+      rules,
+    );
     const payload: Record<string, unknown> = {
       ...officialInfo,
       isBasePlate: item.isBasePlate === undefined || item.isBasePlate === null || item.isBasePlate === '' ? '0' : item.isBasePlate,
@@ -956,7 +1126,9 @@ export class MiaoshouTemuFullService {
           : images.length ? [images[0]] : [],
       productOriginCountry: this.normalizeCountry(item.productOriginCountry),
       productOriginProvince: provinceCode || null,
-      attributes: this.toOfficialAttributes(item.attributes, rules),
+      // 1688 归一化会在 SKU 上带 specText 给前台看规格，妙手不收这个字段，写入前剔掉
+      skuMap: this.stripSkuExtras(skuFilled.skuMap),
+      attributes: this.toOfficialAttributes(ensured.attributes, rules),
     };
     // 写入后要立刻能发布，就需要拿到这条记录在全托采集箱里的 collectBoxDetailId。
     const before = await this.snapshotDetailIds();
@@ -983,6 +1155,140 @@ export class MiaoshouTemuFullService {
     const rules = (Array.isArray(payload?.productAttributeRules) ? payload.productAttributeRules : []) as Record<string, any>[];
     this.ruleCache.set(cid, { at: Date.now(), rules });
     return rules;
+  }
+
+  /**
+   * skuMap 只留妙手认识的字段。归一化时为了在前台显示规格加过 specText 一类的辅助字段，
+   * 混进 create 载荷有可能被判成非法参数，写入前统一剔掉。
+   */
+  private stripSkuExtras(skuMap: unknown): Record<string, Record<string, unknown>> {
+    // 这些是妙手 create 认的 SKU 字段，多一个少一个都可能被判非法或缺必填
+    const allowed = [
+      'itemNum', 'imgUrl', 'price', 'suggestedPrice', 'suggestedPriceCurrencyType',
+      'barCode', 'barCodeType', 'skuClassification', 'numberOfPieces', 'pieceUnitCode',
+      'numberOfPiecesNew', 'pieceNewUnitCode', 'individuallyPacked', 'mixedType',
+      'totalNetContentNumber', 'totalNetContentUnitCode',
+      'netContentNumber', 'netContentUnitCode',
+      'isSensitive', 'sensitiveTypes', 'sensitiveLimit',
+      'length', 'width', 'height', 'weight', 'netWeight', 'productSkuAccessories', 'sameReferUrl',
+    ];
+    const source = (skuMap && typeof skuMap === 'object' ? skuMap : {}) as Record<string, unknown>;
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const [key, value] of Object.entries(source)) {
+      if (!value || typeof value !== 'object') continue;
+      const row = value as Record<string, unknown>;
+      out[key] = Object.fromEntries(allowed.filter((field) => row[field] !== undefined).map((field) => [field, row[field]]));
+    }
+    return out;
+  }
+
+  /**
+   * 条件属性是双向的，而且妙手把依赖挂在**属性值**上而不是 showCondition 里：
+   * 「与食品接触部位材质 = 不锈钢」这个 value 自带 `parentVidList: [67313]`，
+   * 67313 正是「是否可用于食品接触 = 是」的 vid。只填子属性不填父属性，create 会回：
+   * 「属性【与食品接触部位材质】选择【不锈钢】时，父属性【是否可用于食品接触】必须选择【是】」。
+   *
+   * 所以这里反向遍历：选中值若有 parentVidList，就把对应父属性补到那个值上；
+   * 父属性自己可能还有父属性，循环几轮直到稳定。补了什么交给调用方记进 defaultedFields。
+   */
+  private ensureParentAttributes(
+    attributes: Array<{ pid: number; vid: number; name?: string; value?: string }>,
+    rules: Array<Record<string, any>>,
+  ): { attributes: Array<{ pid: number; vid: number; name?: string; value?: string }>; added: string[] } {
+    // vid → 它属于哪个属性、叫什么、还要求哪些父取值
+    const vidIndex = new Map<number, { pid: number; ruleName: string; valueName: string; parentVids: number[] }>();
+    for (const rule of rules) {
+      for (const value of Array.isArray(rule.values) ? rule.values : []) {
+        vidIndex.set(Number(value.vid), {
+          pid: Number(rule.pid),
+          ruleName: String(rule.name ?? ''),
+          valueName: String(value.name ?? ''),
+          parentVids: Array.isArray(value.parentVidList) ? (value.parentVidList as unknown[]).map(Number) : [],
+        });
+      }
+    }
+
+    const chosen = new Map<number, { pid: number; vid: number; name?: string; value?: string }>(
+      attributes.map((item) => [Number(item.pid), { ...item }]),
+    );
+    const added: string[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      let changed = false;
+      for (const attribute of [...chosen.values()]) {
+        const info = vidIndex.get(Number(attribute.vid));
+        if (!info?.parentVids.length) continue;
+        for (const parentVid of info.parentVids) {
+          const parent = vidIndex.get(parentVid);
+          if (!parent) continue;
+          const current = chosen.get(parent.pid);
+          if (current && Number(current.vid) === parentVid) continue;
+          chosen.set(parent.pid, { pid: parent.pid, vid: parentVid, name: parent.ruleName, value: parent.valueName });
+          added.push(`attributes.${parent.ruleName}`);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    return { attributes: [...chosen.values()], added };
+  }
+
+  /**
+   * SKU 契约（靠 create 的报错逐层试出来的，妙手没有公开文档）：
+   *
+   * 1. `saleAttributes[].values[].skuKey` 必填，格式是 `${parentSpecId}:${序号}`；
+   * 2. `skuMap` 的键必须等于对应的 skuKey，否则报「商品规格名称不能为空」；
+   * 3. 每个 SKU 还要带一组整数枚举，缺一个就报「请设置SKU分类…」：
+   *    skuClassification（1=单品，2=同款多件装）、numberOfPieces + pieceUnitCode（单品件数与单位）、
+   *    numberOfPiecesNew + pieceNewUnitCode（共计内含，单位编码 1 有效、15 会被拒）；
+   * 4. 轮播图至少 5 张，少于 5 张直接拒。
+   *
+   * 这里只做"必要的补全"：已经带了的值不动，缺的按单品默认填，并把补了什么返回给调用方留痕。
+   */
+  private ensureSkuContract(
+    skuMap: Record<string, unknown>,
+    saleRules: Array<Record<string, any>>,
+    specOptions: string[] = [],
+  ): { skuMap: Record<string, unknown>; saleAttributes: Record<string, unknown>[]; added: string[] } {
+    const keys = Object.keys(skuMap ?? {});
+    if (!keys.length) return { skuMap: skuMap ?? {}, saleAttributes: [], added: [] };
+
+    const filled: Record<string, Record<string, unknown>> = {};
+    const added: string[] = [];
+    for (const key of keys) {
+      const row = { ...((skuMap[key] as Record<string, unknown>) ?? {}) };
+      if (row.skuClassification === undefined) { row.skuClassification = 1; if (!added.includes('skuClassification')) added.push('skuClassification'); }
+      if (row.numberOfPieces === undefined) row.numberOfPieces = 1;
+      if (row.pieceUnitCode === undefined) row.pieceUnitCode = 15;
+      if (row.numberOfPiecesNew === undefined) row.numberOfPiecesNew = 1;
+      if (row.pieceNewUnitCode === undefined) row.pieceNewUnitCode = 1;
+      filled[key] = row;
+    }
+
+    // 类目定义了销售属性就必须给规格名，否则 create 直接拒
+    const rule = saleRules.find((item) => /规格|款式|型号|品类/.test(String(item.name))) ?? saleRules[0];
+    const specId = Number(rule?.parentSpecId) || 0;
+    if (!specId) return { skuMap: filled, saleAttributes: [], added };
+
+    const names = keys.map((key, index) => {
+      const row = filled[key];
+      const text = String((row as Record<string, unknown>).specText ?? '').trim();
+      return text || specOptions[index] || (keys.length > 1 ? `规格${index + 1}` : '标准');
+    });
+
+    const remapped: Record<string, unknown> = {};
+    const values = keys.map((key, index) => {
+      const skuKey = `${specId}:${index + 1}`;
+      const row = { ...filled[key] };
+      delete (row as Record<string, unknown>).specText;
+      remapped[skuKey] = row;
+      return { skuKey, vid: index + 1, name: names[index] };
+    });
+
+    return {
+      skuMap: remapped,
+      saleAttributes: [{ name: String(rule?.name ?? '规格'), parentSpecId: specId, values }],
+      added,
+    };
   }
 
   private toOfficialAttributes(attributes: unknown, rules: Record<string, any>[]): Record<string, unknown>[] {

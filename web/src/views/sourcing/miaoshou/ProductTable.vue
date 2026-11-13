@@ -4,17 +4,17 @@ import { ElMessage } from 'element-plus';
 import {
   createMiaoshouFullItem,
   getMiaoshouPublicDetail,
+  listCollectedSourcingProducts,
   listMiaoshouFullBoxItems,
   listMiaoshouPublicItems,
   startMiaoshouImageProcessing,
   transformMiaoshouProduct,
   waitForAiMaterialImage,
-  type MiaoshouFullItem,
 } from '@/api/sourcing';
 import { appendRecord, loadRecords } from './ledgerStore';
 import { computePrice } from './pricing';
-import { dropResult, resultOf, setResult, setTask, taskOf, tasks } from './taskStore';
-import type { SkuRow, TemuTemplate, WriteRecord } from './types';
+import { dropResult, resultOf, setResult, setTask, taskOf } from './taskStore';
+import type { SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import type { WorkbenchSettings } from './templateStore';
 import PreviewDialog from './PreviewDialog.vue';
 
@@ -28,14 +28,15 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   (event: 'wrote', record: WriteRecord): void;
-  (event: 'edit', row: MiaoshouFullItem): void;
+  (event: 'edit', row: WorkRow): void;
   (event: 'settings'): void;
   (event: 'records'): void;
 }>();
 
+type SourceKey = 'fullBox' | 'noClaimed' | 'ali1688';
 const PAGE_SIZES = [20, 50, 100];
-const source = ref<'fullBox' | 'noClaimed'>('fullBox');
-const rows = ref<MiaoshouFullItem[]>([]);
+const source = ref<SourceKey>('fullBox');
+const rows = ref<WorkRow[]>([]);
 const loading = ref(false);
 const pageNo = ref(1);
 const pageSize = ref(50);
@@ -54,7 +55,7 @@ const compensating = ref(false);
 const extraImages = new Map<string, string[]>();
 
 const previewVisible = ref(false);
-const previewRow = ref<MiaoshouFullItem | null>(null);
+const previewKey = ref('');
 const previewIndex = ref(0);
 const detailVisible = ref(false);
 const detailJson = ref('');
@@ -70,28 +71,9 @@ const ledgerByItem = computed(() => {
 });
 
 const targetImageCount = computed(() => Math.max(1, Number(props.settings.imageCount) || 6));
+const sourceLabel = computed(() => ({ fullBox: '妙手全托箱', noClaimed: '公共采集箱', ali1688: '1688 采集库' })[source.value]);
 
 function resultData(response: any): any { return response?.data?.data ?? response?.data ?? response; }
-
-function itemId(row: MiaoshouFullItem): number {
-  return Number(row.commonCollectBoxDetailId ?? row.detailId ?? row.collectBoxDetailId ?? row.id ?? 0) || 0;
-}
-/** 同一采集商品可能挂在多个店铺下，行 key 必须带明细 ID，否则勾选会串行。 */
-function rowKey(row: MiaoshouFullItem): string {
-  return `${itemId(row)}-${String(row.collectBoxDetailId ?? row.detailId ?? '')}`;
-}
-function boxDetailId(row: MiaoshouFullItem | null): number {
-  return Number(row?.collectBoxDetailId ?? row?.detailId ?? 0) || 0;
-}
-function rowShopIds(row: MiaoshouFullItem | null): number[] {
-  const ids = (row?.collectBoxDetailShopList ?? []).map((item) => Number(item?.shopId)).filter((id) => Number.isFinite(id) && id > 0);
-  if (ids.length) return ids;
-  return props.shopId ? [props.shopId] : [];
-}
-function shopName(id: number): string {
-  const hit = props.shops.find((shop) => Number(shop.shopId) === Number(id));
-  return hit?.platformShopName || hit?.shopNick || String(id);
-}
 function apiErrorText(error: unknown): string {
   const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
   if (typeof message === 'string' && message) return message;
@@ -110,24 +92,9 @@ async function retryOnRateLimit<T>(run: () => Promise<T>, attempts = 2): Promise
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function collectedImages(row: MiaoshouFullItem): string[] {
-  const own = Array.isArray(row.imgUrls) ? (row.imgUrls as string[]).filter(Boolean) : [];
-  if (own.length) return own;
-  const thumb = String(row.thumbnail ?? '');
-  return thumb ? [thumb] : [];
-}
-function imageCountOf(row: MiaoshouFullItem): number {
-  return collectedImages(row).length + (extraImages.get(rowKey(row))?.length ?? 0);
-}
-function updatedAtOf(row: MiaoshouFullItem): number {
-  const task = taskOf(rowKey(row));
-  if (task.updatedAt) return task.updatedAt;
-  const value = row.gmtCreate ?? row.updateTime ?? row.updateAt ?? row.modifiedTime ?? row.createdAt;
-  if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
-  // 妙手返回 "2026-11-12 17:20:59"，Safari/旧内核解析不了空格分隔，统一换成 ISO 形态
-  const text = String(value ?? '').trim().replace(' ', 'T');
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? parsed : 0;
+function shopName(id: number): string {
+  const hit = props.shops.find((shop) => Number(shop.shopId) === Number(id));
+  return hit?.platformShopName || hit?.shopNick || String(id);
 }
 function timeText(value: number): string {
   if (!value) return '—';
@@ -135,17 +102,91 @@ function timeText(value: number): string {
   const pad = (input: number) => String(input).padStart(2, '0');
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-
-/** 状态优先级：显式任务态 > 写入台账 > 未处理。 */
-function phaseOf(row: MiaoshouFullItem): ReturnType<typeof taskOf>['phase'] {
-  const key = rowKey(row);
-  const task = taskOf(key);
-  const phase = task.phase !== 'idle' ? task.phase : (ledgerByItem.value.has(key) ? 'written' : 'idle');
-  // 转换结果只在内存：刷新后状态还在、结果没了，ready/missing 降级成未处理，
-  // 否则点开预览是空数据、点写入也拿不到 payload。
-  if ((phase === 'ready' || phase === 'missing') && !resultOf(key)) return 'idle';
-  return phase;
+function parseTime(value: unknown): number {
+  if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
+  const text = String(value ?? '').trim().replace(' ', 'T');
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
+
+/** 妙手采集箱行 → 统一行结构 */
+function fromMiaoshou(item: Record<string, any>): WorkRow {
+  const itemId = Number(item.commonCollectBoxDetailId ?? item.detailId ?? item.collectBoxDetailId ?? item.id ?? 0) || 0;
+  const boxId = Number(item.collectBoxDetailId ?? item.detailId ?? 0) || 0;
+  const images = Array.isArray(item.imgUrls) && item.imgUrls.length
+    ? (item.imgUrls as string[]).filter(Boolean)
+    : (item.thumbnail ? [String(item.thumbnail)] : []);
+  const shopIds = (Array.isArray(item.collectBoxDetailShopList) ? item.collectBoxDetailShopList : [])
+    .map((shop: any) => Number(shop?.shopId))
+    .filter((id: number) => Number.isFinite(id) && id > 0);
+  return {
+    key: `${itemId}-${boxId}`,
+    kind: 'miaoshou',
+    id: boxId || itemId,
+    title: String(item.title ?? `商品 ${itemId}`),
+    images,
+    shopIds,
+    updatedAt: parseTime(item.gmtCreate ?? item.updateTime ?? item.updateAt ?? item.createdAt),
+    raw: item,
+    payload: null,
+  };
+}
+
+/** 15×8 的占位图 / svg 图标不能当商品图，前端也要挡一层，否则列表里全是破图 */
+function isPlaceholderImage(url: string): boolean {
+  if (!url) return true;
+  if (/\.svg(\?|#|$)/i.test(url)) return true;
+  const tps = url.match(/tps-(\d+)-(\d+)/i);
+  return Boolean(tps && (Number(tps[1]) < 120 || Number(tps[2]) < 120));
+}
+
+/** 1688 采集库行 → 统一行结构（字段来自 ali1688_collected_products） */
+const COMPANY_NAME = /(有限公司|有限责任公司|股份公司|工厂|厂|商行|经营部|贸易商|旗舰店|专营店)$/;
+
+/** 插件偶尔把公司名当标题存下来，列表里也要修，不然用户一眼看不出这是什么商品 */
+function sourceTitle(item: { title?: string; offerId: string }, data: Record<string, any>): string {
+  const tidy = (value: unknown) => String(value ?? '')
+    .replace(/\s*[-_|]\s*(阿里巴巴|1688).*$/i, '')
+    .replace(/^\s*【[^】]{1,20}】\s*/, '')
+    .trim();
+  const raw = tidy(item.title);
+  const page = tidy(data?.raw?.pageTitle);
+  if ((!raw || raw.length < 6 || COMPANY_NAME.test(raw)) && page) return page;
+  return raw || `1688 商品 ${item.offerId}`;
+}
+
+function fromSourcing(item: {
+  id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string;
+  productData?: Record<string, any>; collectedAt: string; source?: string;
+}): WorkRow {
+  const data = (item.productData ?? {}) as Record<string, any>;
+  const snapshot = (data.raw ?? {}) as Record<string, any>;
+  const candidates: string[] = [];
+  if (item.imageUrl) candidates.push(item.imageUrl);
+  if (Array.isArray(data.imgUrls)) candidates.push(...data.imgUrls);
+  if (Array.isArray(snapshot.imageUrls)) candidates.push(...snapshot.imageUrls);
+  const images = [...new Set(candidates.filter((url) => typeof url === 'string' && !isPlaceholderImage(url)))];
+  return {
+    key: `ali-${item.offerId}`,
+    kind: 'ali1688',
+    id: Number(item.offerId) || 0,
+    title: sourceTitle(item, data),
+    images,
+    // 1688 商品还没认领店铺，写入时用当前选择的店铺
+    shopIds: props.shopId ? [props.shopId] : [],
+    updatedAt: parseTime(item.collectedAt),
+    raw: { ...item, productData: data },
+    payload: data,
+  };
+}
+
+function imagesOf(row: WorkRow): string[] {
+  return row.images;
+}
+function imageCountOf(row: WorkRow): number {
+  return row.images.length + (extraImages.get(row.key)?.length ?? 0);
+}
+
 const PHASE_TEXT: Record<string, string> = {
   idle: 'SKU 未生成', queued: '排队中', running: 'AI 生成中', ready: 'SKU 已生成', missing: '待补齐', failed: '处理失败', written: '已写入妙手',
 };
@@ -153,17 +194,29 @@ const PHASE_TYPE: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'd
   idle: 'info', queued: 'info', running: 'primary', ready: 'success', missing: 'warning', failed: 'danger', written: 'success',
 };
 
-const decoratedRows = computed(() => rows.value.map((row) => {
-  const key = rowKey(row);
-  const task = taskOf(key);
-  const phase = phaseOf(row);
-  return { row, key, phase, task, images: imageCountOf(row), updatedAt: updatedAtOf(row) };
-}));
+/** 状态优先级：显式任务态 > 写入台账 > 未处理。 */
+function phaseOf(row: WorkRow): ReturnType<typeof taskOf>['phase'] {
+  const task = taskOf(row.key);
+  const phase = task.phase !== 'idle' ? task.phase : (ledgerByItem.value.has(row.key) ? 'written' : 'idle');
+  // 转换结果只在内存：刷新后状态还在、结果没了，ready/missing 降级成未处理，
+  // 否则点开预览是空数据、点写入也拿不到 payload。
+  if ((phase === 'ready' || phase === 'missing') && !resultOf(row.key)) return 'idle';
+  return phase;
+}
+
+const decoratedRows = computed(() => rows.value.map((row) => ({
+  row,
+  key: row.key,
+  phase: phaseOf(row),
+  task: taskOf(row.key),
+  images: imageCountOf(row),
+  updatedAt: taskOf(row.key).updatedAt || row.updatedAt,
+})));
 
 const visibleRows = computed(() => {
   const term = keyword.value.trim().toLowerCase();
   return decoratedRows.value.filter((item) => {
-    if (term && !String(item.row.title ?? '').toLowerCase().includes(term) && !String(itemId(item.row)).includes(term)) return false;
+    if (term && !item.row.title.toLowerCase().includes(term) && !String(item.row.id).includes(term)) return false;
     if (filterImage.value === 'has' && item.images <= 0) return false;
     if (filterImage.value === 'none' && item.images > 0) return false;
     if (filterPhase.value === 'all') return true;
@@ -188,7 +241,6 @@ const checkedRows = computed(() => decoratedRows.value.filter((item) => checked.
 const checkedReady = computed(() => checkedRows.value.filter((item) => item.phase === 'ready'));
 const busyCount = computed(() => runningSet.value.size + queue.value.length);
 const willWrite = computed(() => writing.value);
-/** 补图缺口：按生成设置的题图数算，只看已选中的行。 */
 const imageGap = computed(() => checkedRows.value.reduce((sum, item) => sum + Math.max(0, targetImageCount.value - item.images), 0));
 const writtenTotal = computed(() => ledger.value.filter((record) => record.status === 'success').length);
 
@@ -201,38 +253,42 @@ function onSelectionChange(selection: Array<{ key: string }>) {
 
 async function loadItems() {
   loading.value = true;
+  checked.value = [];
   try {
-    if (source.value === 'fullBox') {
+    if (source.value === 'ali1688') {
+      const data = resultData(await listCollectedSourcingProducts({ page: pageNo.value, pageSize: pageSize.value }));
+      rows.value = (data?.list ?? []).map(fromSourcing);
+      total.value = Number(data?.total ?? rows.value.length);
+    } else if (source.value === 'fullBox') {
       const data = resultData(await retryOnRateLimit(() => listMiaoshouFullBoxItems({ pageNo: pageNo.value, pageSize: pageSize.value })));
-      rows.value = data?.detailList ?? data?.list ?? [];
+      rows.value = (data?.detailList ?? data?.list ?? []).map(fromMiaoshou);
       const serverTotal = Number(data?.total ?? data?.totalCount ?? 0);
       total.value = serverTotal || (pageNo.value - 1) * pageSize.value + rows.value.length + (rows.value.length >= pageSize.value ? 1 : 0);
     } else {
       const data = resultData(await retryOnRateLimit(() => listMiaoshouPublicItems({ pageNo: pageNo.value, pageSize: pageSize.value, filter: { tabPaneName: 'noClaimed' } })));
-      rows.value = data?.detailList ?? data?.list ?? data?.records ?? data?.items ?? [];
+      rows.value = (data?.detailList ?? data?.list ?? data?.records ?? data?.items ?? []).map(fromMiaoshou);
       total.value = Number(data?.total ?? data?.totalCount ?? rows.value.length);
     }
     ledger.value = loadRecords();
-  } catch (error) { toastError(error, '获取采集箱失败'); }
+  } catch (error) { toastError(error, '获取商品列表失败'); }
   finally { loading.value = false; }
 }
 
 function switchSource() {
   pageNo.value = 1;
-  checked.value = [];
   void loadItems();
 }
 
-/** 详情只在内存用，返回统一解开妙手那层 data / editCommonCollectBoxDetail 包装。 */
-async function fetchDetail(row: MiaoshouFullItem): Promise<Record<string, any>> {
-  const id = itemId(row);
-  if (!id) return row as Record<string, any>;
-  const data = resultData(await retryOnRateLimit(() => getMiaoshouPublicDetail({ commonCollectBoxDetailId: id })));
+/** 妙手行按需拉详情；1688 行的货源资料采集时就存下来了，直接用。 */
+async function fetchDetail(row: WorkRow): Promise<Record<string, any>> {
+  if (row.kind === 'ali1688') return row.payload ?? row.raw.productData ?? row.raw;
+  if (!row.id) return row.raw;
+  const data = resultData(await retryOnRateLimit(() => getMiaoshouPublicDetail({ commonCollectBoxDetailId: row.id })));
   const box = data?.editCommonCollectBoxDetail;
   const item = Array.isArray(box) ? box[0] : box;
   if (item && typeof item === 'object') return (item.siteCollectItemInfo ?? item) as Record<string, any>;
   if (data?.siteCollectItemInfo) return data.siteCollectItemInfo as Record<string, any>;
-  return (data && typeof data === 'object' ? data : row) as Record<string, any>;
+  return (data && typeof data === 'object' ? data : row.raw) as Record<string, any>;
 }
 
 function unwrapTransform(response: any): Record<string, any> {
@@ -242,7 +298,7 @@ function unwrapTransform(response: any): Record<string, any> {
 
 class CancelledError extends Error {}
 
-/** 配置类错误（模型不支持看图、AI 配置失效）会让整批都失败，没必要继续烧时间。 */
+/** 配置类错误会让整批都失败，没必要继续烧时间。 */
 function isFatal(message: string): boolean {
   return /AI 配置|配置 ID|未找到可用|未启用/.test(message) && !/识别图片/.test(message);
 }
@@ -251,9 +307,9 @@ function isVisionMissing(message: string): boolean {
   return /识别图片|识图|视觉|vision/i.test(message);
 }
 
-/** 行级 AI 转换：取详情 → 送模型 → 落状态。失败不阻断队列，其余行继续跑。 */
+/** 行级 AI 转换：取资料 → 送模型 → 落状态。失败不阻断队列，其余行继续跑。 */
 async function runOne(key: string) {
-  const row = rows.value.find((item) => rowKey(item) === key);
+  const row = rows.value.find((item) => item.key === key);
   if (!row) return;
   if (cancelled.has(key)) {
     cancelled.delete(key);
@@ -267,11 +323,12 @@ async function runOne(key: string) {
     const detail = await fetchDetail(row);
     if (cancelled.has(key)) throw new CancelledError();
     setTask(key, { phase: 'running', progress: 45 });
-    const images = [...(extraImages.get(key) ?? []), ...collectedImages(row)].slice(0, 8);
+    const images = [...(extraImages.get(key) ?? []), ...imagesOf(row)].slice(0, 8);
     const base = {
       aiConfigId: props.aiConfigId,
       shopId: props.shopId,
       sourceData: detail,
+      sourceType: row.kind === 'ali1688' ? ('ali1688' as const) : ('miaoshou' as const),
       categoryId: props.template?.categoryId || undefined,
       titleRule: props.template?.titleRule || undefined,
       titleLength: props.settings.titleLength,
@@ -310,7 +367,6 @@ async function runOne(key: string) {
     if (error instanceof CancelledError) { setTask(key, { phase: 'idle', progress: 0, message: undefined }); return; }
     const message = apiErrorText(error) || 'AI 转换失败';
     setTask(key, { phase: 'failed', progress: 100, message });
-    // 整批都会撞上的错误就直接停队列，把剩下的还原成未处理，别让 40 条各失败一次
     if (isFatal(message) && queue.value.length) {
       const rest = [...queue.value];
       queue.value = [];
@@ -328,9 +384,12 @@ async function runOne(key: string) {
 function applyTemplatePrice(info: Record<string, any>) {
   if (!props.template || !info?.skuMap) return;
   const map = info.skuMap as Record<string, SkuRow>;
-  const fallback = Number(info.price) || 0;
+  // 模型按约定把 price 填 0 交给人工补，这时要用货源价（info.price）当基数，
+  // 否则 0 会被当成"没有采集价"整批跳过，价格永远是 0。
+  const sourcePrice = Number(info.price) || 0;
   for (const sku of Object.values(map)) {
-    const collect = Number(sku?.price ?? fallback) || 0;
+    const own = Number(sku?.price);
+    const collect = Number.isFinite(own) && own > 0 ? own : sourcePrice;
     if (collect <= 0) continue;
     sku.price = computePrice(collect, props.template.pricing).toFixed(2);
   }
@@ -392,11 +451,11 @@ async function compensateImages() {
   const failures: string[] = [];
   try {
     for (const item of targets) {
-      const source0 = collectedImages(item.row)[0];
-      if (!source0) { failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：没有采集图`); continue; }
+      const cover = imagesOf(item.row)[0];
+      if (!cover) { failures.push(`${item.row.title.slice(0, 14)}：没有采集图`); continue; }
       try {
         const started = await startMiaoshouImageProcessing({
-          imageUrl: source0,
+          imageUrl: cover,
           aiConfigId: props.imageAiConfigId,
           prompt: props.template?.imagePrompt || '保留商品外观、颜色、材质和结构，只优化背景与光线，让商品更干净突出，不添加配件、文字、水印。',
         });
@@ -409,7 +468,7 @@ async function compensateImages() {
         done += 1;
         await sleep(1200);
       } catch (error) {
-        failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：${apiErrorText(error) || '补图失败'}`);
+        failures.push(`${item.row.title.slice(0, 14)}：${apiErrorText(error) || '补图失败'}`);
       }
     }
     if (done) ElMessage.success(`补图 ${done} 张${failures.length ? `，${failures.length} 个失败` : ''}`);
@@ -430,7 +489,7 @@ async function writeChecked(keys?: string[]) {
   try {
     for (const item of list) {
       const info = resultOf(item.key);
-      if (!info) { failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：转换结果已失效，请重新生成`); continue; }
+      if (!info) { failures.push(`${item.row.title.slice(0, 14)}：转换结果已失效，请重新生成`); continue; }
       try {
         const response = await createMiaoshouFullItem({ siteCollectItemInfo: info });
         const detailId = Number((response as any)?.detailId ?? (response as any)?.data?.detailId ?? 0) || null;
@@ -441,10 +500,10 @@ async function writeChecked(keys?: string[]) {
           cover: String(info.imgUrls?.[0] ?? ''),
           at: Date.now(),
           status: 'success',
-          target: '妙手 Temu 全托 · 未发布',
+          target: item.row.kind === 'ali1688' ? '妙手 Temu 全托 · 1688 采集' : '妙手 Temu 全托 · 未发布',
           cid: String(info.cid ?? ''),
           generatedImages: extraImages.get(item.key)?.length ?? 0,
-          collectedImages: collectedImages(item.row).length,
+          collectedImages: imagesOf(item.row).length,
           shopId: props.shopId,
           publishStatus: 'none',
           detailId,
@@ -458,7 +517,7 @@ async function writeChecked(keys?: string[]) {
         await sleep(1200);
       } catch (error) {
         const message = apiErrorText(error) || '写入失败';
-        failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：${message}`);
+        failures.push(`${item.row.title.slice(0, 14)}：${message}`);
         setTask(item.key, { phase: 'failed', progress: 100, message });
       }
     }
@@ -467,8 +526,17 @@ async function writeChecked(keys?: string[]) {
   } finally { writing.value = false; }
 }
 
-function openPreview(row: MiaoshouFullItem, index: number) {
-  previewRow.value = row;
+const previewRow = computed<WorkRow | null>(() => rows.value.find((row) => row.key === previewKey.value) ?? null);
+const previewPhase = computed(() => (previewRow.value ? phaseOf(previewRow.value) : 'idle'));
+const previewConfirmText = computed(() => {
+  if (previewPhase.value === 'ready') return '确认无误并写入妙手未发布';
+  if (previewPhase.value === 'missing') return '还差几项，去编辑页补齐';
+  if (previewPhase.value === 'failed') return '处理失败，先重试';
+  return '请先做 AI 处理';
+});
+
+function openPreview(row: WorkRow, index: number) {
+  previewKey.value = row.key;
   previewIndex.value = index;
   previewVisible.value = true;
 }
@@ -477,40 +545,30 @@ function stepPreview(delta: number) {
   if (!list.length) return;
   const next = (previewIndex.value + delta + list.length) % list.length;
   previewIndex.value = next;
-  previewRow.value = list[next].row;
+  previewKey.value = list[next].key;
 }
 function previewPayload(): Record<string, any> | null {
-  if (!previewRow.value) return null;
-  return resultOf(rowKey(previewRow.value));
+  return previewRow.value ? resultOf(previewRow.value.key) : null;
 }
-const previewPhase = computed(() => (previewRow.value ? phaseOf(previewRow.value) : 'idle'));
-const previewConfirmText = computed(() => {
-  if (previewPhase.value === 'ready') return '确认无误并写入妙手未发布';
-  if (previewPhase.value === 'missing') return '还差几项，去编辑页补齐';
-  if (previewPhase.value === 'failed') return '处理失败，先重试';
-  return '请先做 AI 处理';
-});
-function openJson(row: MiaoshouFullItem) {
-  const info = resultOf(rowKey(row));
-  detailJson.value = JSON.stringify(info ?? row, null, 2);
+function openJson(row: WorkRow) {
+  const info = resultOf(row.key);
+  detailJson.value = JSON.stringify(info ?? row.raw, null, 2);
   detailVisible.value = true;
 }
 /** 预览里的「打开完整详情」= 进单商品编辑页，那里能改属性、SKU、图片 */
 function openEditorFromPreview() {
   if (!previewRow.value) return;
   previewVisible.value = false;
+  if (previewRow.value.kind === 'ali1688') { openJson(previewRow.value); return; }
   emit('edit', previewRow.value);
 }
 
-function rowTitle(row: MiaoshouFullItem): string {
-  return String(row.title ?? `商品 ${itemId(row)}`) || `商品 ${itemId(row)}`;
-}
-function rowPlatform(): string {
+function rowPlatform(row: WorkRow): string {
+  if (row.kind === 'ali1688') return '1688';
   const hit = props.shops.find((shop) => Number(shop.shopId) === Number(props.shopId));
   return hit?.siteName || 'Temu';
 }
 
-watch([() => props.aiConfigId, () => props.shopId], () => { /* 配置变更只影响后续任务，不回溯已生成结果 */ });
 watch(() => props.settings.imageCount, () => { rows.value = [...rows.value]; });
 onMounted(() => { void loadItems(); });
 defineExpose({ loadItems });
@@ -528,8 +586,9 @@ defineExpose({ loadItems });
       <div class="tool-left">
         <el-input v-model="keyword" size="small" placeholder="商品名称 / ID" clearable class="search" />
         <el-select v-model="source" size="small" class="source" @change="switchSource">
-          <el-option label="全部来源（妙手全托）" value="fullBox" />
+          <el-option label="妙手全托箱" value="fullBox" />
           <el-option label="公共采集箱 · 未认领" value="noClaimed" />
+          <el-option label="1688 采集库" value="ali1688" />
         </el-select>
         <el-popover placement="bottom-start" :width="260" trigger="click">
           <template #reference>
@@ -556,15 +615,10 @@ defineExpose({ loadItems });
             <el-button size="small" text type="primary" @click="filterPhase = 'all'; filterImage = 'all'">重置筛选</el-button>
           </div>
         </el-popover>
-        <el-button size="small" :loading="loading" @click="loadItems">检查新采集</el-button>
+        <el-button size="small" :loading="loading" @click="loadItems">{{ source === 'ali1688' ? '刷新采集库' : '检查新采集' }}</el-button>
       </div>
       <div class="tool-right">
-        <el-dropdown trigger="click" @command="() => emit('settings')">
-          <el-button size="small">上架与自动化设置</el-button>
-          <template #dropdown>
-            <el-dropdown-menu><el-dropdown-item command="open">打开设置</el-dropdown-item></el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <el-button size="small" @click="emit('settings')">上架与自动化设置</el-button>
         <el-button size="small" type="primary" :disabled="!checked.length" :loading="busyCount > 0" @click="queueChecked">
           批量 AI 处理 {{ checked.length || '' }}
         </el-button>
@@ -609,19 +663,21 @@ defineExpose({ loadItems });
           <template #default="{ row: item }">
             <div class="cell-product">
               <el-image
-                v-if="collectedImages(item.row)[0]"
-                :src="collectedImages(item.row)[0]"
+                v-if="imagesOf(item.row)[0]"
+                :src="imagesOf(item.row)[0]"
                 fit="cover"
                 class="cover"
                 @click="openPreview(item.row, visibleRows.findIndex((hit) => hit.key === item.key))"
               />
               <div v-else class="cover empty">无图</div>
               <div class="meta">
-                <div class="title" :title="rowTitle(item.row)">{{ rowTitle(item.row) }}</div>
+                <div class="title" :title="item.row.title">{{ item.row.title }}</div>
                 <div class="sub">
-                  <span class="platform">{{ rowPlatform() }}</span>
+                  <span class="platform" :class="{ ali: item.row.kind === 'ali1688' }">{{ rowPlatform(item.row) }}</span>
                   <span>采集 {{ timeText(item.updatedAt) }}</span>
-                  <span v-if="rowShopIds(item.row).length">· {{ rowShopIds(item.row).map(shopName).join('、') }}</span>
+                  <span v-if="item.images === 0" class="warn-text">· 无商品图，需重新采集</span>
+                  <span v-else-if="item.row.kind === 'ali1688'" class="warn-text">· 写入时挂当前店铺</span>
+                  <span v-else-if="item.row.shopIds.length">· {{ item.row.shopIds.map(shopName).join('、') }}</span>
                 </div>
               </div>
             </div>
@@ -670,14 +726,15 @@ defineExpose({ loadItems });
               </template>
               <template v-else-if="item.phase === 'missing'">
                 <el-button text size="small" type="primary" @click="openPreview(item.row, $index)">去补齐</el-button>
-                <el-button text size="small" @click="emit('edit', item.row)">编辑</el-button>
+                <el-button v-if="item.row.kind === 'miaoshou'" text size="small" @click="emit('edit', item.row)">编辑</el-button>
+                <el-button v-else text size="small" @click="openJson(item.row)">数据</el-button>
               </template>
               <template v-else-if="item.phase === 'failed'">
                 <el-button text size="small" type="primary" @click="enqueue([item.key])">重试</el-button>
                 <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
               </template>
               <template v-else-if="item.phase === 'written'">
-                <el-button text size="small" @click="emit('edit', item.row)">查看</el-button>
+                <el-button v-if="item.row.kind === 'miaoshou'" text size="small" @click="emit('edit', item.row)">查看</el-button>
                 <el-button text size="small" @click="openJson(item.row)">数据</el-button>
               </template>
               <template v-else>
@@ -688,17 +745,17 @@ defineExpose({ loadItems });
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty :description="source === 'fullBox' ? '全托采集箱暂无商品，先去妙手采集' : '公共箱没有未认领商品'" :image-size="70" />
+          <el-empty :description="source === 'ali1688' ? '1688 采集库还是空的，先用插件或选品页采集商品' : source === 'fullBox' ? '全托采集箱暂无商品，先去妙手采集' : '公共箱没有未认领商品'" :image-size="70" />
         </template>
       </el-table>
     </div>
 
     <footer class="pt-foot">
       <div class="foot-left">
-        <span>当前处理 <b>{{ visibleRows.length }}</b> 条</span>
+        <span>当前来源 <b>{{ sourceLabel }}</b></span>
+        <span>本页 <b>{{ visibleRows.length }}</b> 条</span>
         <span>已写入 <b>{{ writtenTotal }}</b> 条</span>
         <el-button text size="small" type="primary" @click="emit('records')">已写入记录</el-button>
-        <span class="sub">未标注 {{ visibleRows.length }}</span>
       </div>
       <el-pagination
         v-model:current-page="pageNo"
@@ -715,15 +772,15 @@ defineExpose({ loadItems });
     <PreviewDialog
       v-model="previewVisible"
       :info="previewPayload()"
-      :collected-images="previewRow ? collectedImages(previewRow) : []"
-      :generated-images="previewRow ? (extraImages.get(rowKey(previewRow)) ?? []) : []"
+      :collected-images="previewRow ? imagesOf(previewRow) : []"
+      :generated-images="previewRow ? (extraImages.get(previewRow.key) ?? []) : []"
       :sku-images="[]"
-      :source-title="String(previewRow?.title ?? '')"
+      :source-title="previewRow?.title ?? ''"
       :ordinal="previewIndex + 1"
       :total-count="visibleRows.length"
       :confirm-disabled="previewPhase !== 'ready'"
       :confirm-text="previewConfirmText"
-      @confirm="previewRow && writeChecked([rowKey(previewRow)])"
+      @confirm="previewRow && writeChecked([previewRow.key])"
       @detail="openEditorFromPreview"
       @prev="stepPreview(-1)"
       @next="stepPreview(1)"
@@ -766,6 +823,8 @@ defineExpose({ loadItems });
 .title{font-size:12.5px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sub{font-size:11px;color:var(--el-text-color-placeholder);margin-top:3px}
 .platform{display:inline-block;font-size:10px;padding:0 5px;border-radius:3px;background:var(--el-color-warning-light-9);color:var(--el-color-warning);margin-right:5px}
+.platform.ali{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
+.warn-text{color:var(--el-color-warning)}
 .cell-images{display:flex;flex-direction:column;gap:2px}
 .cell-images .count{font-size:12px;font-variant-numeric:tabular-nums}
 .cell-state{display:flex;flex-direction:column;gap:5px}
