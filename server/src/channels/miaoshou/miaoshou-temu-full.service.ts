@@ -623,10 +623,12 @@ export class MiaoshouTemuFullService {
     // 由 applyCategoryRules 里的 ensureSkuContract 统一重排成妙手要的 `${specId}:${序号}` 结构。
     // 尺寸重量一律留空进缺项，不替用户编数字。
     const skuInfo = Array.isArray(snapshot.skuInfo) ? snapshot.skuInfo : Array.isArray(data.skuInfo) ? data.skuInfo : [];
-    const skuAttrs = Array.isArray(snapshot.skuAttrs) ? snapshot.skuAttrs.map((item: unknown) => String(item ?? '').trim()).filter(Boolean) : [];
-    const specOptions = (skuInfo.length
-      ? skuInfo.map((sku: unknown) => String((sku as Record<string, any>)?.specAttrs ?? (sku as Record<string, any>)?.spec ?? '').trim())
-      : skuAttrs).filter(Boolean).slice(0, 30);
+    const skuAttrs = Array.isArray(snapshot.skuAttrs) ? snapshot.skuAttrs.map((item: unknown) => this.cleanSpecText(item)).filter(Boolean) : [];
+    // 1688 插件把价格、库存和规格写在同一条文本里（如「BL-1001鳄鱼模型 66g¥6.8库存99994个」），
+    // 直接当规格用会污染标题和 SKU 名，这里先剔掉价格与库存片段。
+    const specOptions = [...new Set((skuInfo.length
+      ? skuInfo.map((sku: unknown) => this.cleanSpecText((sku as Record<string, any>)?.specAttrs ?? (sku as Record<string, any>)?.spec))
+      : skuAttrs).filter(Boolean))].slice(0, 30);
     const skuMap: Record<string, Record<string, unknown>> = {};
     const skuRows = specOptions.length ? specOptions : ['标准'];
     skuRows.forEach((specText, index) => {
@@ -1346,6 +1348,16 @@ export class MiaoshouTemuFullService {
       out[key] = row;
     }
     return out;
+  }
+
+  /** 规格文本去掉价格、库存等非规格片段，过长时截断。 */
+  private cleanSpecText(value: unknown): string {
+    return String(value ?? '')
+      .replace(/[¥￥]\s*\d+(?:\.\d+)?/g, ' ')
+      .replace(/库存\s*\d+\s*个?/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80);
   }
 
   /**

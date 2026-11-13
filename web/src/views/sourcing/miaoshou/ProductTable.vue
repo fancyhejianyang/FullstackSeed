@@ -552,6 +552,13 @@ function stepPreview(delta: number) {
 function previewPayload(): Record<string, any> | null {
   return previewRow.value ? resultOf(previewRow.value.key) : null;
 }
+/** 预览里发现还没转换时，直接把人送进处理队列，不用退回列表再勾选。 */
+function startPreviewProcess() {
+  const key = previewRow.value?.key;
+  if (!key) return;
+  previewVisible.value = false;
+  enqueue([key]);
+}
 function openJson(row: WorkRow) {
   const info = resultOf(row.key);
   detailJson.value = JSON.stringify(info ?? row.raw, null, 2);
@@ -780,7 +787,9 @@ defineExpose({ loadItems });
       :total-count="visibleRows.length"
       :confirm-disabled="previewPhase !== 'ready'"
       :confirm-text="previewConfirmText"
+      :show-process="previewPhase === 'idle' || previewPhase === 'failed'"
       @confirm="previewRow && writeChecked([previewRow.key])"
+      @process="startPreviewProcess"
       @detail="openEditorFromPreview"
       @prev="stepPreview(-1)"
       @next="stepPreview(1)"

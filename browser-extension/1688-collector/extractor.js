@@ -86,7 +86,12 @@
     return out.slice(0, 8);
   };
 
-  /** 规格：颜色/尺码这类可选值，交给后端拆 SKU */
+  /** 规格：颜色/尺码这类可选值，交给后端拆 SKU；价格与库存不是规格，先剔掉 */
+  const cleanSpec = (value) => clean(value)
+    .replace(/[¥￥]\s*\d+(?:\.\d+)?/g, ' ')
+    .replace(/库存\s*\d+\s*个?/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const skuAttrs = () => {
     const out = [];
     const nodes = document.querySelectorAll(
@@ -94,7 +99,7 @@
     );
     for (const node of nodes) {
       if (!visible(node)) continue;
-      const text = clean(node.getAttribute('title') || node.textContent || '').slice(0, 60);
+      const text = cleanSpec(node.getAttribute('title') || node.textContent || '').slice(0, 60);
       if (!text || text.length > 40) continue;
       if (out.includes(text)) continue;
       out.push(text);

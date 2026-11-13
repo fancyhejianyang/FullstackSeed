@@ -15,12 +15,15 @@ const props = defineProps<{
   /** 缺项未补齐时不允许直接写入 */
   confirmDisabled?: boolean;
   confirmText?: string;
+  /** 这条还没做 AI 转换时，允许在预览里直接发起处理 */
+  showProcess?: boolean;
 }>();const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void;
   (event: 'confirm'): void;
   (event: 'detail'): void;
   (event: 'prev'): void;
   (event: 'next'): void;
+  (event: 'process'): void;
 }>();
 
 const visible = computed({
@@ -48,6 +51,8 @@ const attributes = computed(() => {
 });
 const shownAttributes = computed(() => (showAllAttributes.value ? attributes.value : attributes.value.slice(0, 4)));
 const missingFields = computed<string[]>(() => (Array.isArray(props.info?.missingFields) ? props.info!.missingFields : []));
+/** 未转换时 info 为空，界面必须说清"还没生成"，不能把空字段显示成"属性完整"。 */
+const hasResult = computed(() => Boolean(props.info && Object.keys(props.info).length));
 /** 服务端按模板默认包装尺寸/重量补齐的字段，摊开给运营确认，避免把兜底值当采集值。 */
 const defaultedFields = computed<string[]>(() => (Array.isArray(props.info?.defaultedFields) ? props.info!.defaultedFields : []));
 const defaultedText = computed(() => defaultedFields.value.slice(0, 4).map(missingLabel).join('、') + (defaultedFields.value.length > 4 ? ' …' : ''));
@@ -149,51 +154,58 @@ function step(delta: number) {
           <div class="label">采集原标题</div>
           <div class="value muted">{{ sourceTitle || '—' }}</div>
         </div>
-        <div class="row">
-          <div class="label">关键属性</div>
-          <div class="attrs">
-            <div class="attr"><span>商品类目</span><b>{{ info?.cid || '—' }}</b></div>
-            <div v-for="attribute in shownAttributes" :key="`${attribute.name}-${attribute.value}`" class="attr">
-              <span>{{ attribute.name }}</span><b>{{ attribute.value }}</b>
+        <template v-if="hasResult">
+          <div class="row">
+            <div class="label">关键属性</div>
+            <div class="attrs">
+              <div class="attr"><span>商品类目</span><b>{{ info?.cid || '—' }}</b></div>
+              <div v-for="attribute in shownAttributes" :key="`${attribute.name}-${attribute.value}`" class="attr">
+                <span>{{ attribute.name }}</span><b>{{ attribute.value }}</b>
+              </div>
+              <div class="attr"><span>SKU</span><b>{{ skuCount }} 个</b></div>
+              <div class="attr"><span>商品价格</span><b>{{ priceText }}</b></div>
             </div>
-            <div class="attr"><span>SKU</span><b>{{ skuCount }} 个</b></div>
-            <div class="attr"><span>商品价格</span><b>{{ priceText }}</b></div>
           </div>
-        </div>
-        <div class="row">
-          <div class="label">包装信息</div>
-          <div class="attrs">
-            <div class="attr"><span>尺寸</span><b>{{ packageSize }}</b></div>
-            <div class="attr"><span>重量</span><b>{{ packageWeight }}</b></div>
+          <div class="row">
+            <div class="label">包装信息</div>
+            <div class="attrs">
+              <div class="attr"><span>尺寸</span><b>{{ packageSize }}</b></div>
+              <div class="attr"><span>重量</span><b>{{ packageWeight }}</b></div>
+            </div>
           </div>
-        </div>
-        <div v-if="defaultedFields.length" class="row">
-          <div class="label">模板兜底</div>
-          <div class="value muted">{{ defaultedFields.length }} 项按模板默认值补齐：{{ defaultedText }}</div>
-        </div>
-        <div class="row">
-          <el-button v-if="attributes.length > 4" text type="primary" size="small" @click="showAllAttributes = !showAllAttributes">
-            {{ showAllAttributes ? '收起属性' : `查看全部属性（${attributes.length}）` }}
-          </el-button>
-          <span class="complete" :class="{ bad: missingFields.length }">
-            {{ missingFields.length ? `还差 ${missingFields.length} 项` : '属性完整' }}
-          </span>
-        </div>
-        <el-alert v-if="missingFields.length" type="warning" :closable="false" class="missing">
-          <template #title>
-            <span class="missing-title">待补字段</span>
-          </template>
-          <div class="missing-list">
-            <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
+          <div v-if="defaultedFields.length" class="row">
+            <div class="label">模板兜底</div>
+            <div class="value muted">{{ defaultedFields.length }} 项按模板默认值补齐：{{ defaultedText }}</div>
           </div>
-        </el-alert>
+          <div class="row">
+            <el-button v-if="attributes.length > 4" text type="primary" size="small" @click="showAllAttributes = !showAllAttributes">
+              {{ showAllAttributes ? '收起属性' : `查看全部属性（${attributes.length}）` }}
+            </el-button>
+            <span class="complete" :class="{ bad: missingFields.length }">
+              {{ missingFields.length ? `还差 ${missingFields.length} 项` : '属性完整' }}
+            </span>
+          </div>
+          <el-alert v-if="missingFields.length" type="warning" :closable="false" class="missing">
+            <template #title>
+              <span class="missing-title">待补字段</span>
+            </template>
+            <div class="missing-list">
+              <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
+            </div>
+          </el-alert>
+        </template>
+
+        <el-empty v-else description="还没有做 AI 转换，右侧只显示采集资料" :image-size="70">
+          <p class="hint">采集图、原标题已在左侧；标题、类目、属性、SKU 要跑一次 AI 转换才会生成。</p>
+        </el-empty>
       </div>
     </div>
 
     <template #footer>
       <div class="footer">
         <el-button @click="emit('detail')">打开完整详情</el-button>
-        <el-button type="primary" :disabled="confirmDisabled" @click="emit('confirm')">{{ confirmText || '确认无误并写入妙手未发布' }}</el-button>
+        <el-button v-if="!hasResult && showProcess" type="primary" @click="emit('process')">开始 AI 转换</el-button>
+        <el-button v-else type="primary" :disabled="confirmDisabled" @click="emit('confirm')">{{ confirmText || '确认无误并写入妙手未发布' }}</el-button>
       </div>
     </template>
   </el-dialog>
