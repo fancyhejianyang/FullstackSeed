@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { getAiFeatureConfigs, type AiFeatureConfig } from '@/api/aiFeatureConfig';
 import { DEFAULT_SETTINGS, type WorkbenchSettings } from './templateStore';
 
 const props = defineProps<{
@@ -22,6 +23,29 @@ const visible = computed({
 });
 
 const draft = ref<WorkbenchSettings>({ ...DEFAULT_SETTINGS, ...props.settings });
+
+/** 抽屉里也直接选配置，避免让人去别处查 ID。 */
+const contentConfigs = ref<AiFeatureConfig[]>([]);
+const imageConfigs = ref<AiFeatureConfig[]>([]);
+const configLoading = ref(false);
+
+async function loadAiConfigs() {
+  configLoading.value = true;
+  try {
+    const [content, image] = await Promise.all([
+      getAiFeatureConfigs({ featureType: 'contentCreation', page: 1, pageSize: 100 }),
+      getAiFeatureConfigs({ featureType: 'imageGeneration', page: 1, pageSize: 100 }),
+    ]);
+    contentConfigs.value = content?.list ?? [];
+    imageConfigs.value = image?.list ?? [];
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    configLoading.value = false;
+  }
+}
+
+onMounted(() => { void loadAiConfigs(); });
 
 watch(() => props.modelValue, (open) => {
   if (open) draft.value = { ...DEFAULT_SETTINGS, ...props.settings };
@@ -164,14 +188,44 @@ function patch<K extends keyof WorkbenchSettings>(key: K, value: WorkbenchSettin
         <h4>AI 配置</h4>
         <div class="row">
           <label>内容创作</label>
-          <el-input-number :model-value="aiConfigId" :min="1" :controls="false" size="small" placeholder="配置 ID" disabled />
+          <el-select
+            v-model="draft.aiConfigId"
+            size="small"
+            filterable
+            clearable
+            :loading="configLoading"
+            placeholder="选择内容创作配置"
+          >
+            <el-option
+              v-for="cfg in contentConfigs"
+              :key="cfg.id"
+              :value="cfg.id"
+              :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
+              :disabled="!cfg.isEnabled"
+            />
+          </el-select>
           <el-button text size="small" type="primary" @click="emit('records')">查看写入记录</el-button>
         </div>
         <div class="row">
           <label>图片生成</label>
-          <el-input-number :model-value="imageAiConfigId" :min="1" :controls="false" size="small" placeholder="未配置" disabled />
+          <el-select
+            v-model="draft.imageAiConfigId"
+            size="small"
+            filterable
+            clearable
+            :loading="configLoading"
+            placeholder="选择图片生成配置"
+          >
+            <el-option
+              v-for="cfg in imageConfigs"
+              :key="cfg.id"
+              :value="cfg.id"
+              :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
+              :disabled="!cfg.isEnabled"
+            />
+          </el-select>
         </div>
-        <p class="tip">两个配置 ID 在左侧底部设置，保存后会随每次任务一起提交。</p>
+        <p class="tip">在这里选好即可，保存后会随每次任务一起提交。</p>
       </section>
     </div>
 

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { getMiaoshouConnection, listMiaoshouShops, type MiaoshouFullItem } from '@/api/sourcing';
+import { getAiFeatureConfigs, type AiFeatureConfig } from '@/api/aiFeatureConfig';
 import AiTemplatePanel from './miaoshou/AiTemplatePanel.vue';
 import AutomationDrawer from './miaoshou/AutomationDrawer.vue';
 import ImageBuild from './miaoshou/ImageBuild.vue';
@@ -31,6 +32,10 @@ const aiConfigId = ref<number>();
 const imageAiConfigId = ref<number>();
 const settings = ref<WorkbenchSettings>(loadSettings());
 const settingsVisible = ref(false);
+/** 可选的 AI 功能配置：内容创作与图片生成分开拉，下拉里直接选，不用记 ID。 */
+const contentConfigs = ref<AiFeatureConfig[]>([]);
+const imageConfigs = ref<AiFeatureConfig[]>([]);
+const configLoading = ref(false);
 const noticeVisible = ref(true);
 const templates = ref<TemuTemplate[]>(readCachedTemplates());
 const activeTemplateId = ref(readCachedActiveId() || templates.value[0]?.id || '');
@@ -129,6 +134,41 @@ function backToList() {
   void nextTick(() => tableRef.value?.loadItems());
 }
 
+/** 拉取可选配置：内容创作与图片生成各取一份，停用的也留着但要标出来。 */
+async function loadAiConfigs() {
+  configLoading.value = true;
+  try {
+    const [content, image] = await Promise.all([
+      getAiFeatureConfigs({ featureType: 'contentCreation', page: 1, pageSize: 100 }),
+      getAiFeatureConfigs({ featureType: 'imageGeneration', page: 1, pageSize: 100 }),
+    ]);
+    contentConfigs.value = content?.list ?? [];
+    imageConfigs.value = image?.list ?? [];
+  } catch {
+    /* 拦截器已经弹过错误，这里保留旧值 */
+  } finally {
+    configLoading.value = false;
+  }
+  warnStaleConfig();
+}
+
+/** 本地存着的配置 ID 可能已被删掉或停用，明确提示而不是让下拉显示空白。 */
+function warnStaleConfig() {
+  const checks: Array<[string, number | undefined, AiFeatureConfig[]]> = [
+    ['内容创作', settings.value.aiConfigId, contentConfigs.value],
+    ['图片生成', settings.value.imageAiConfigId, imageConfigs.value],
+  ];
+  for (const [label, id, list] of checks) {
+    if (!id) continue;
+    const hit = list.find((item) => Number(item.id) === Number(id));
+    if (!hit) {
+      ElMessage.warning({ message: `已保存的${label} AI 配置（ID ${id}）不存在，请重新选择`, grouping: true });
+    } else if (!hit.isEnabled) {
+      ElMessage.warning({ message: `${label} AI 配置「${hit.name}」已停用，请换一个`, grouping: true });
+    }
+  }
+}
+
 function saveWorkbenchSettings(next: WorkbenchSettings) {
   settings.value = next;
   saveSettings(next);
@@ -188,6 +228,7 @@ async function loadTemplatesFromServer() {
 onMounted(async () => {
   aiConfigId.value = settings.value.aiConfigId;
   imageAiConfigId.value = settings.value.imageAiConfigId;
+  void loadAiConfigs();
   await loadTemplatesFromServer();
   try {
     configured.value = Boolean((await getMiaoshouConnection()).configured);
@@ -218,25 +259,55 @@ onMounted(async () => {
       <div class="side-foot">
         <div class="side-field">
           <label>内容创作 AI 配置</label>
-          <el-input-number
+          <el-select
             :model-value="settings.aiConfigId"
-            :min="1"
-            :controls="false"
             size="small"
-            placeholder="配置 ID"
-            @update:model-value="(value: any) => settings = { ...settings, aiConfigId: value }"
-          />
+            filterable
+            clearable
+            :loading="configLoading"
+            placeholder="选择内容创作配置"
+            @update:model-value="(value: any) => settings = { ...settings, aiConfigId: value ?? undefined }"
+          >
+            <el-option
+              v-for="cfg in contentConfigs"
+              :key="cfg.id"
+              :value="cfg.id"
+              :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
+              :disabled="!cfg.isEnabled"
+            >
+              <span class="opt-name">{{ cfg.name }}<span class="opt-model">{{ cfg.model || '未选模型' }}</span></span>
+              <span v-if="!cfg.isEnabled" class="opt-off">已停用</span>
+            </el-option>
+          </el-select>
+          <p v-if="!configLoading && !contentConfigs.length" class="side-tip">
+            暂无内容创作配置，去「AI 功能配置」新建
+          </p>
         </div>
         <div class="side-field">
           <label>图片生成 AI 配置</label>
-          <el-input-number
+          <el-select
             :model-value="settings.imageAiConfigId"
-            :min="1"
-            :controls="false"
             size="small"
-            placeholder="配置 ID"
-            @update:model-value="(value: any) => settings = { ...settings, imageAiConfigId: value }"
-          />
+            filterable
+            clearable
+            :loading="configLoading"
+            placeholder="选择图片生成配置"
+            @update:model-value="(value: any) => settings = { ...settings, imageAiConfigId: value ?? undefined }"
+          >
+            <el-option
+              v-for="cfg in imageConfigs"
+              :key="cfg.id"
+              :value="cfg.id"
+              :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
+              :disabled="!cfg.isEnabled"
+            >
+              <span class="opt-name">{{ cfg.name }}<span class="opt-model">{{ cfg.model || '未选模型' }}</span></span>
+              <span v-if="!cfg.isEnabled" class="opt-off">已停用</span>
+            </el-option>
+          </el-select>
+          <p v-if="!configLoading && !imageConfigs.length" class="side-tip">
+            暂无图片生成配置，补图/生图会不可用
+          </p>
         </div>
         <div class="side-field">
           <label>写入店铺</label>
@@ -385,7 +456,12 @@ onMounted(async () => {
 .side-foot{margin-top:auto;padding:12px;border-top:1px solid var(--el-border-color-lighter);display:flex;flex-direction:column;gap:10px}
 .side-field{display:flex;flex-direction:column;gap:4px}
 .side-field label{font-size:11px;color:var(--el-text-color-secondary)}
-.side-field :deep(.el-input-number){width:100%}
+.side-field :deep(.el-input-number),
+.side-field :deep(.el-select){width:100%}
+.side-tip{font-size:11px;color:var(--el-color-warning);margin:0;line-height:1.4}
+.opt-name{display:flex;align-items:center;gap:6px;min-width:0}
+.opt-model{font-size:11px;color:var(--el-text-color-placeholder);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opt-off{font-size:11px;color:var(--el-color-info);margin-left:auto;flex:none}
 .status{font-size:11px;color:var(--el-color-success)}
 .status.off{color:var(--el-color-warning)}
 .syncing{color:var(--el-text-color-secondary)}
