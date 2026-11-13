@@ -6,6 +6,7 @@ import { AiFeatureConfigsService } from '../../ai-feature-configs/ai-feature-con
 import { KnowledgeAiProvidersService } from '../../knowledge-ai-providers/knowledge-ai-providers.service';
 import { MiaoshouClientService } from './miaoshou-client.service';
 import { MIAOSHOU_FULL } from './miaoshou-endpoints';
+import { Ali1688SearchService } from '../alibaba1688/ali1688-search.service';
 
 type CategoryNode = {
   cid: string;
@@ -39,6 +40,7 @@ export class MiaoshouTemuFullService {
     private readonly aiConfigs: AiFeatureConfigsService,
     private readonly aiProviders: KnowledgeAiProvidersService,
     private readonly aiMaterials: AiMaterialsService,
+    private readonly ali1688: Ali1688SearchService,
   ) {}
 
   publicItems(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.publicList, body); }
@@ -319,6 +321,23 @@ export class MiaoshouTemuFullService {
 
   /** 从采集资料里抽取可用于类目匹配的文本，兼容详情接口的多层包装。 */
   private collectSourceText(sourceData: unknown): string {
+    const data = (sourceData ?? {}) as Record<string, any>;
+    // 结构化事实优先：属性表与详情里就是类目词（材质/用途/款式），
+    // 不要因为通用遍历的 60 段上限把它们挤掉。
+    const head: string[] = [];
+    if (typeof data.title === 'string') head.push(data.title.slice(0, 300));
+    if (typeof data.sourceDescription === 'string') head.push(data.sourceDescription.slice(0, 800));
+    if (Array.isArray(data.sourceAttributes)) {
+      head.push((data.sourceAttributes as Array<Record<string, unknown>>)
+        .map((item) => `${String(item?.name ?? '')}${String(item?.value ?? '')}`)
+        .join(' '));
+    }
+    if (Array.isArray(data.sourceSpecGroups)) {
+      head.push(JSON.stringify(data.sourceSpecGroups).slice(0, 500));
+    }
+    if (Array.isArray(data.specOptions)) head.push((data.specOptions as unknown[]).join(' ').slice(0, 500));
+    if (typeof data.sourceSupplierLocation === 'string') head.push(data.sourceSupplierLocation);
+
     const chunks: string[] = [];
     const seen = new Set<object>();
     const walk = (value: unknown, depth: number) => {
@@ -335,7 +354,7 @@ export class MiaoshouTemuFullService {
       }
     };
     walk(sourceData, 0);
-    return chunks.join(' ').trim();
+    return [...head.filter(Boolean), ...chunks].join(' ').trim();
   }
 
   private queryGrams(text: string): string[] {
@@ -448,6 +467,109 @@ export class MiaoshouTemuFullService {
   }
 
   /**
+   * 1688 商品属性表归一成 `[{ name, value }]`。
+   *
+   * 1688 详情接口不同版本分别返回 `attributes / attributeList / productAttribute`，
+   * 元素形态有 `{ name, value }`、`{ attributeName, attributeValue }`，
+   * 插件抓的是同一种键值对。统一折成一种形状，模型才不用兼容多套字段名。
+   */
+  private extractAttributePairs(value: unknown): Array<{ name: string; value: string }> {
+    const pairs: Array<{ name: string; value: string }> = [];
+    const push = (name: unknown, rawValue: unknown) => {
+      const key = String(name ?? '').replace(/[:：]\s*$/, '').trim();
+      const text = String(rawValue ?? '').replace(/\s+/g, ' ').trim();
+      if (!key || !text || key.length > 30 || text.length > 300) return;
+      if (pairs.some((item) => item.name === key)) return;
+      if (pairs.length >= 40) return;
+      pairs.push({ name: key, value: text });
+    };
+    const walk = (node: unknown, depth: number) => {
+      if (!node || depth > 3 || pairs.length >= 40) return;
+      if (typeof node === 'string') {
+        const match = node.match(/^\s*([^:：]{1,20})[:：]\s*(.+)$/);
+        if (match) push(match[1], match[2]);
+        return;
+      }
+      if (Array.isArray(node)) { node.slice(0, 60).forEach((item) => walk(item, depth + 1)); return; }
+      if (typeof node !== 'object') return;
+      const item = node as Record<string, unknown>;
+      const name = item.name ?? item.attributeName ?? item.attrName ?? item.propName ?? item.key;
+      const attributeValue = item.value ?? item.attributeValue ?? item.attrValue ?? item.propValue;
+      if (name !== undefined && attributeValue !== undefined && typeof attributeValue !== 'object') {
+        push(name, attributeValue);
+        return;
+      }
+      for (const [key, entry] of Object.entries(item)) {
+        if (typeof entry === 'string') push(key, entry);
+        else walk(entry, depth + 1);
+      }
+    };
+    walk(value, 0);
+    return pairs;
+  }
+
+  /**
+   * 1688 搜索页/定时采集只落了列表摘要，没有商品属性表与详情。
+   * 这类资料送进模型后，材质、尺寸、重量、颜色只能靠猜，最后整批落到缺项。
+   * 转换前先用 1688 详情接口补一次事实资料；接口未配置或无权限时原样返回，不阻断流程。
+   */
+  private async enrichAli1688Source(source: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const body = (source ?? {}) as Record<string, any>;
+    const data = (body.productData && typeof body.productData === 'object' ? body.productData : body) as Record<string, any>;
+    const snapshot = (data.raw && typeof data.raw === 'object' ? data.raw : {}) as Record<string, any>;
+    const hasAttributes = this.extractAttributePairs(snapshot.attributes ?? snapshot.attributeList ?? data.attributes).length > 0;
+    const hasDescription = String(snapshot.description ?? data.description ?? '').trim().length >= 20;
+    const hasSku = (Array.isArray(snapshot.skuInfo) && snapshot.skuInfo.length > 0)
+      || (Array.isArray(snapshot.skuAttrs) && snapshot.skuAttrs.length > 0)
+      || (Array.isArray(snapshot.skuGroups) && snapshot.skuGroups.length > 0)
+      || (Array.isArray(data.skuInfo) && data.skuInfo.length > 0);
+    if (hasAttributes && hasDescription && hasSku) return source;
+    const offerId = Number(data.offerId ?? body.offerId ?? snapshot.offerId ?? 0);
+    if (!Number.isSafeInteger(offerId) || offerId <= 0) return source;
+    if (typeof this.ali1688?.getProductDetail !== 'function') return source;
+
+    try {
+      const detail = await this.ali1688.getProductDetail({ offerId });
+      const detailRaw = (detail.raw && typeof detail.raw === 'object' ? detail.raw : {}) as Record<string, any>;
+      const attributes = detailRaw.attributes
+        ?? detailRaw.attributeList
+        ?? detailRaw.productAttribute
+        ?? detailRaw.productAttributes
+        ?? detailRaw.attributesList;
+      const supplier = ((detail.supplier ?? detailRaw.supplierInfo ?? {}) || {}) as Record<string, any>;
+      const skuInfo = Array.isArray(detail.skuInfo) && detail.skuInfo.length
+        ? detail.skuInfo
+        : (Array.isArray(data.skuInfo) ? data.skuInfo : []);
+      const mergedRaw = {
+        ...snapshot,
+        ...(attributes ? { attributes } : {}),
+        ...(detail.description ? { description: detail.description } : {}),
+        ...(skuInfo.length ? { skuInfo } : {}),
+        ...(Object.keys(supplier).length ? { supplierInfo: supplier } : {}),
+        detailEnriched: true,
+      };
+      console.log(`[TemuFull] 1688 详情补采 offerId=${offerId} attributes=${this.extractAttributePairs(attributes).length} sku=${skuInfo.length}`);
+      return {
+        ...body,
+        detailUrl: body.detailUrl ?? data.detailUrl ?? detail.detailUrl,
+        productData: {
+          ...data,
+          title: data.title || detail.title || '',
+          description: data.description || detail.description || '',
+          skuInfo,
+          supplier: data.supplier ?? (Object.keys(supplier).length ? supplier : undefined),
+          raw: mergedRaw,
+        },
+      };
+    } catch (error) {
+      // 1688 接口未配置、无权限或超时：保持原资料，让模型按已有信息尽力转换
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`[TemuFull] 1688 详情补采失败 offerId=${offerId}：${reason.slice(0, 200)}`);
+      return source;
+    }
+  }
+
+  /**
    * 1688（含浏览器插件）采集下来的是「搜索摘要 + 原始快照」，字段口径和妙手公共采集箱不同。
    * 送给模型前先折成妙手同形状的货源资料，模型看到的输入就和采集箱商品一致，
    * 转换质量才可控；否则同一套 prompt 要同时兼容两种结构，缺项会明显变多。
@@ -519,6 +641,17 @@ export class MiaoshouTemuFullService {
     });
 
     const supplier = (data.supplier && typeof data.supplier === 'object' ? data.supplier : {}) as Record<string, any>;
+    // 商品属性表是材质/尺寸/颜色最可靠的事实来源，必须原样带给模型；
+    // 之前只把整份快照塞进上下文，属性表常被裁掉，模型只能把这些项列成缺项。
+    const attributePairs = this.extractAttributePairs(
+      snapshot.attributes ?? snapshot.attributeList ?? snapshot.productAttributes ?? data.attributes,
+    );
+    const description = String(snapshot.description ?? snapshot.detailText ?? data.description ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 3000);
+    const specGroups = Array.isArray(snapshot.skuGroups) ? snapshot.skuGroups : Array.isArray(data.skuGroups) ? data.skuGroups : [];
+    const supplierLocation = String(supplier.location ?? snapshot.location ?? snapshot.supplierLocation ?? '').trim();
 
     return {
       ...data,
@@ -531,6 +664,14 @@ export class MiaoshouTemuFullService {
       skuMap,
       /** 采集到的规格文本：只用于让模型把「多规格可选」写进标题，不生成多个 SKU */
       specOptions: specOptions.length > 1 ? specOptions : undefined,
+      /** 商品属性表（材质/尺寸/风格/型号等），模型据此填官方属性与 SKU 尺寸重量 */
+      sourceAttributes: attributePairs.length ? attributePairs : undefined,
+      /** 详情描述原文：尺寸、净重、材质常只写在详情里 */
+      sourceDescription: description || undefined,
+      /** 规格分组（颜色/尺码及其取值），比扁平 specOptions 更能说明维度 */
+      sourceSpecGroups: specGroups.length ? specGroups : undefined,
+      /** 供应商所在地：用于推断产地省份 */
+      sourceSupplierLocation: supplierLocation || undefined,
       attributes: [],
       saleAttributes: [],
       sourceType: 'ali1688',
@@ -566,8 +707,11 @@ export class MiaoshouTemuFullService {
     if (!Number.isInteger(payload.aiConfigId) || !payload.sourceData || typeof payload.sourceData !== 'object') {
       throw new BadRequestException('请提供 AI 配置和商品采集资料');
     }
-    // 1688 采集数据的字段口径和采集箱不同，先归一化再往下走
-    const sourceData = payload.sourceType === 'ali1688' ? this.normalizeSourcingSource(payload.sourceData) : payload.sourceData;
+    // 1688 采集数据的字段口径和采集箱不同，先归一化再往下走；
+    // 摘要类采集还缺属性表/详情，这里顺带补采一次，模型才有尺寸材质的依据
+    const sourceData = payload.sourceType === 'ali1688'
+      ? this.normalizeSourcingSource(await this.enrichAli1688Source(payload.sourceData))
+      : payload.sourceData;
     const config = await this.aiConfigs.findUsableContentCreationConfig(payload.aiConfigId);
     const imageUrls = (payload.imageUrls ?? []).filter((url) => /^https:\/\//i.test(url));
     let imageFacts = '';
@@ -606,7 +750,16 @@ export class MiaoshouTemuFullService {
         : '',
     ].filter(Boolean).join('；');
     const task = {
-      instruction: `把输入的货源商品资料转换成妙手 Temu 全托采集箱的 siteCollectItemInfo 数据。只输出 JSON 对象，不要 Markdown。必须严格使用给定的类目属性规则和商品选项中的 ID/枚举：attributes 的 pid/vid 只能取自 productAttributeRules，saleAttributes 的 parentSpecId 只能取自 saleAttributeRules。cid 已由系统选定，原样返回。collectBoxDetailShopList 由系统填写，可留空数组。skuMap 的键沿用货源商品 skuMap 的键格式。不得编造商品事实；资料无法确认的必填属性必须列入 missingFields，不能猜。注意：必填属性里含"是否带电池""供电方式""工作电压""插头规格"等电气项时，若商品本身不具备该特征，请选择规则里明确表达的否定或中性选项（例如"否""无需接电使用"），这属于事实而非猜测；不要为此类属性填 missingFields。同理，带 showCondition 的属性只在父属性取值命中时才需要填。SKU价格 price 暂填 0 并列入 priceFields，人工负责补价。attributeDefaults 是运营在模板里定好的人工默认取值，资料判断不出来时直接采用，不要再列进 missingFields；templateSelectedPids 是模板勾选的重点属性，能判断的都要输出。保留商品真实外观，图片只返回适合商品主图/轮播图的 URL，不得改变商品本体或添加误导性配件。${templateNotes}`,
+      instruction: `把输入的货源商品资料转换成妙手 Temu 全托采集箱的 siteCollectItemInfo 数据。只输出 JSON 对象，不要 Markdown。
+【ID 约束】attributes 的 pid/vid 只能取自 productAttributeRules，saleAttributes 的 parentSpecId 只能取自 saleAttributeRules；cid 已由系统选定，原样返回；collectBoxDetailShopList 由系统填写，可留空数组；skuMap 的键沿用货源商品 skuMap 的键格式。
+【事实来源优先级】sourceData.sourceAttributes（商品属性表，键值对）> sourceData.sourceDescription（详情描述原文）> sourceData.skuMap 已有字段 > sourceData.specOptions / sourceSpecGroups（规格组合）> imageFacts（图片要点）。颜色、材质、尺寸、规格、风格、型号、产地这类事实必须先查上述资料；能确定就必须输出成官方属性（attributes）或 SKU 字段，不要留在 missingFields。
+【SKU 尺寸重量】优先沿用货源同规格 SKU 的 length/width/height/weight/netWeight；没有分规格数据时，用属性表或详情里的商品尺寸、包装尺寸、净重、毛重；只有一个 SKU 时可用包装尺寸。长度统一 cm、重量统一 g（mm÷10、m×100、inch×2.54；kg×1000、斤×500），只输出数字，不带单位。
+【产地】优先用属性表或 sourceSupplierLocation 里的省市，输出中文省名（如"浙江省"）；资料没有才留空。
+【禁止编造】不得编造商品事实；上述资料里确实没有的颜色、材质、尺寸、重量等必填项才列入 missingFields：属性写 attributes.<属性名>，SKU 维度写 skuMap.<skuKey>.<字段>。
+【电气项】必填属性里含"是否带电池""供电方式""工作电压""插头规格"等电气项时，若商品本身不具备该特征，请选择规则里明确表达的否定或中性选项（例如"否""无需接电使用"），这属于事实而非猜测，不要为此类属性填 missingFields。带 showCondition 的属性只在父属性取值命中时才需要填。
+【模板】attributeDefaults 是运营在模板里定好的人工默认取值，资料判断不出来时直接采用，不要再列进 missingFields；templateSelectedPids 是模板勾选的重点属性，能判断的都要输出。
+【价格】SKU 价格 price 暂填 0 并列入 priceFields，由人工补价，不要自行定价。
+【图片】保留商品真实外观，图片只返回适合商品主图/轮播图的 URL，不得改变商品本体或添加误导性配件。${templateNotes}`,
       targetShape: {
         siteCollectItemInfo: {
           collectBoxDetailShopList: [{ shopId: 'number', site: 'string' }], title: 'string', multiLanguageTitleMap: {}, itemNum: 'string', productOriginCountry: 'string', productOriginProvince: 'string|null', imgUrls: ['https URL'], isBasePlate: '0|1|2', outerPackageShape: 'enum', outerPackageType: 'enum', outerPackageImgUrls: ['https URL'], goodsLayerDecorationReqs: [{ type: 'image|text', content: {} }], cid: 'string', attributes: [], saleAttributes: [], skuMap: { '<sku-key>': { itemNum: 'string', length: 'cm', width: 'cm', height: 'cm', imgUrl: 'https URL', price: '', weight: 'grams', netWeight: 'grams|null' } }, manufacturingLocationRegionShortNameList: ['string'], missingFields: ['string'], priceFields: ['skuMap.*.price'],
@@ -951,12 +1104,22 @@ export class MiaoshouTemuFullService {
       saleRules,
       Array.isArray(source.specOptions) ? (source.specOptions as string[]) : [],
     );
+    const normalizedSkuMap = this.normalizeSkuMeasures(skuContract.skuMap);
+    // 模型有时把已经填好的 SKU 字段也列进缺项（尤其长宽高），按实际值清一次，
+    // 否则人工会被永远补不完的缺项卡住。
+    for (const field of [...missing]) {
+      const hit = field.match(/^skuMap\.(.+)\.([A-Za-z]+)$/);
+      if (!hit) continue;
+      const row = normalizedSkuMap[hit[1]] as Record<string, unknown> | undefined;
+      const value = row?.[hit[2]];
+      if (value !== undefined && value !== null && String(value).trim() !== '') missing.delete(field);
+    }
 
     const normalized: Record<string, unknown> = {
       ...source,
       cid: String(categoryId),
       attributes,
-      skuMap: skuContract.skuMap,
+      skuMap: normalizedSkuMap,
       saleAttributes: skuContract.saleAttributes.length ? skuContract.saleAttributes : saleAttributes,
       missingFields: [...missing],
     };
@@ -1127,7 +1290,7 @@ export class MiaoshouTemuFullService {
       productOriginCountry: this.normalizeCountry(item.productOriginCountry),
       productOriginProvince: provinceCode || null,
       // 1688 归一化会在 SKU 上带 specText 给前台看规格，妙手不收这个字段，写入前剔掉
-      skuMap: this.stripSkuExtras(skuFilled.skuMap),
+      skuMap: this.stripSkuExtras(this.normalizeSkuMeasures(skuFilled.skuMap)),
       attributes: this.toOfficialAttributes(ensured.attributes, rules),
     };
     // 写入后要立刻能发布，就需要拿到这条记录在全托采集箱里的 collectBoxDetailId。
@@ -1155,6 +1318,61 @@ export class MiaoshouTemuFullService {
     const rules = (Array.isArray(payload?.productAttributeRules) ? payload.productAttributeRules : []) as Record<string, any>[];
     this.ruleCache.set(cid, { at: Date.now(), rules });
     return rules;
+  }
+
+  /**
+   * SKU 尺寸重量统一口径：妙手只收纯数字，长度 cm、重量 g。
+   * 模型和人手都可能填 "12cm"、"1.2kg"、"350 克"，写入前一律折成数字字符串，
+   * 否则会出现「12cm 被当成 12 米」这类物流计费偏差。
+   */
+  private normalizeSkuMeasures(skuMap: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(skuMap ?? {})) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) { out[key] = value; continue; }
+      const row = { ...(value as Record<string, unknown>) };
+      for (const field of ['length', 'width', 'height']) {
+        if (row[field] !== undefined) row[field] = this.toMeasure(row[field], 'cm');
+      }
+      for (const field of ['weight', 'netWeight']) {
+        if (row[field] !== undefined && row[field] !== null) row[field] = this.toMeasure(row[field], 'g');
+      }
+      out[key] = row;
+    }
+    return out;
+  }
+
+  /** 把带单位的度量折成目标单位下的数字字符串；认不出来返回空串，不猜。 */
+  private toMeasure(value: unknown, target: 'cm' | 'g'): string {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'number') {
+      return Number.isFinite(value) && value > 0 ? String(Math.round(value * 100) / 100) : '';
+    }
+    let text = String(value).replace(/\s+/g, '').toLowerCase();
+    if (!text) return '';
+    text = text
+      .replace(/厘米|公分/g, 'cm')
+      .replace(/毫米/g, 'mm')
+      .replace(/英寸/g, 'inch')
+      .replace(/米/g, 'm')
+      .replace(/千克|公斤/g, 'kg')
+      .replace(/克/g, 'g')
+      .replace(/斤/g, 'jin')
+      .replace(/磅/g, 'lb')
+      .replace(/盎司/g, 'oz');
+    const match = text.match(/(\d+(?:\.\d+)?)(mm|cm|m|inch|in|g|kg|jin|lb|oz)?/);
+    if (!match) return '';
+    let amount = Number(match[1]);
+    if (!Number.isFinite(amount) || amount <= 0) return '';
+    const unit = match[2] ?? target;
+    if (target === 'cm') {
+      if (unit === 'mm') amount /= 10;
+      else if (unit === 'm') amount *= 100;
+      else if (unit === 'inch' || unit === 'in') amount *= 2.54;
+    } else if (unit === 'kg') amount *= 1000;
+    else if (unit === 'jin') amount *= 500;
+    else if (unit === 'lb') amount *= 453.6;
+    else if (unit === 'oz') amount *= 28.35;
+    return String(Math.round(amount * 100) / 100);
   }
 
   /**

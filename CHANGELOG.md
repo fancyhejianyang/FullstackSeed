@@ -1,5 +1,37 @@
 # CHANGELOG
 
+### 2026-11-13 采集资料补齐：AI 按货源事实填全 Temu 上架数据（价格仍人工）
+
+之前同一套 AI 转换，妙手采集箱的商品能填得比较全，1688 采集来的商品却总是缺尺寸、重量、材质——
+根因不在模型，而在**送进去的资料里没有这些事实**：插件只抓了标题、价格、图片和规格文本，
+搜索页/定时采集更只有列表摘要；归一化时又把属性表清空、只把快照丢进上下文，属性表常被裁掉。
+
+- **1688 插件（v1.0.2）补采事实资料**：详情页新增商品属性表（材质/尺寸/重量/风格/型号/产地等键值对，最多 40 条）、
+  详情描述原文（≤3000 字）、规格分组（颜色/尺码各自取值）；属性表同时兼容「key：value」行与两栏结构。
+  采集入库不再「快照超过 8KB 就整份丢弃」，改为只截断描述，避免属性表一起丢掉。
+- **后端转换前补采**：`sourceType=ali1688` 且资料缺属性表/描述/SKU 时，用 1688 详情接口补一次
+  （属性表 / description / skuInfo / 供应商所在地）；接口未配置或无权限时原样返回，不阻断转换。
+  补到的字段统一做成 `sourceAttributes / sourceDescription / sourceSpecGroups / sourceSupplierLocation` 交给模型。
+- **提示词改成「按事实来源优先级填」**：属性表 > 详情描述 > 货源 SKU 字段 > 规格组合 > 图片要点；
+  颜色、材质、尺寸、风格、型号、产地能确定就必须输出成官方属性或 SKU 字段，不得再留进缺项；
+  SKU 长宽高统一 cm、重量统一 g（mm÷10、m×100、inch×2.54；kg×1000、斤×500），只输出数字；
+  只有一个 SKU 时可用包装尺寸；产地可从供应商所在地推断省份。价格仍约定填 0 + `priceFields`，由人工补。
+- **SKU 度量规范化**：写入前后都把 `12cm / 1.2kg / 350克` 这类带单位值折成纯数字，避免「12cm 被当成 12 米」。
+  同时按实际值清掉模型误报的 SKU 缺项，人工不再被永远补不完的字段卡住。
+- **1688 商品进入工作台编辑**：处理台的 1688 行「编辑/去补齐」不再只弹 JSON，直接进单商品编辑页，
+  可以核对 AI 属性、改 SKU、**人工填价**；模板公式价能读 1688 的 `{ price, consignPrice }` 结构；
+  SKU 卡片新增「同首个 SKU 尺寸」，同款多规格一次补齐。1688 选品页新增「AI 上架工作台」入口。
+- 验证：`npm run build`（server，含实体列校验）与 `npm run type-check`（web）均通过；
+  单位换算用 `12cm / 120mm / 1.2m / 5英寸 / 1.2kg / 350克 / 2斤` 用例自测通过；
+  插件 `node --check` 通过。
+- 已知边界：货源页面本身既没写尺寸也没写重量时（例如只有一张主图的搜索页），AI 仍不会编造，
+  这类商品会保留缺项；可在编辑页用「同首个 SKU 尺寸」或人工补一次。
+- 修改文件：`browser-extension/1688-collector/{extractor.js,manifest.json}`、
+  `server/src/channels/alibaba1688/ali1688-collection.service.ts`、
+  `server/src/channels/miaoshou/miaoshou-temu-full.service.ts`、
+  `web/src/views/sourcing/{Index.vue,MiaoshouTemuFull.vue}`、
+  `web/src/views/sourcing/miaoshou/{ProductTable.vue,ProductWorkbench.vue}`、本文件。
+
 ### 2026-11-13 工作台首次进入自动带出可用的 AI 配置
 
 后台已经建好配置，工作台却因为本地没存过 ID 一直显示「AI: 未配置」，用户得先去

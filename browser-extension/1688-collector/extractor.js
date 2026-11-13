@@ -103,6 +103,69 @@
     return out;
   };
 
+  /**
+   * 商品属性表（材质/尺寸/重量/风格/型号…）。
+   *
+   * AI 要把 Temu 的尺寸、颜色、材质填出来，就必须有这份事实来源；
+   * 只抓标题和图片时，这些项只能落进缺项等人补。
+   */
+  const ATTR_KEY = /^(材质|材料|规格|尺寸|重量|净重|毛重|颜色|风格|型号|品牌|产地|容量|图案|工艺|功能|适用|是否|上市|货号|产品类别|包装|长|宽|高)/;
+  const attributePairs = () => {
+    const out = [];
+    const seen = new Set();
+    const push = (name, value) => {
+      const key = clean(name).replace(/[:：]$/, '').trim();
+      const text = clean(value).slice(0, 200);
+      if (!key || !text || key.length > 20 || seen.has(key)) return;
+      seen.add(key);
+      out.push({ name: key, value: text });
+    };
+    const nodes = [...document.querySelectorAll(
+      '[class*="attribute"],[class*="Attribute"],[class*="props"],[class*="Props"],[class*="param"],[class*="Param"],[class*="detail"] li,[class*="Detail"] li,table tr',
+    )].filter(visible).slice(0, 240);
+    for (const node of nodes) {
+      if (out.length >= 40) break;
+      const text = clean(node.innerText || node.textContent || '');
+      const match = text.match(/^([^:：]{1,20})[:：]\s*(.{1,200})$/);
+      if (match && ATTR_KEY.test(match[1].trim())) { push(match[1], match[2]); continue; }
+      // 两栏结构：<div><span>材质</span><span>塑料</span></div>
+      const parts = [...node.children].map((child) => clean(child.textContent || '')).filter(Boolean);
+      if (parts.length === 2 && ATTR_KEY.test(parts[0]) && parts[1].length <= 200) push(parts[0], parts[1]);
+    }
+    return out;
+  };
+
+  /** 详情描述原文：尺寸、净重、材质常只写在图文详情里 */
+  const detailText = () => {
+    const nodes = [...document.querySelectorAll(
+      '#detailContent,[class*="detail-content"],[class*="detailContent"],[class*="desc-content"],[class*="detailDesc"],[class*="description"]',
+    )].filter(visible);
+    for (const node of nodes) {
+      const text = clean(node.innerText || node.textContent || '');
+      if (text && text.length >= 40) return text.slice(0, 3000);
+    }
+    return '';
+  };
+
+  /** 规格分组：颜色/尺码各自有哪些取值，比一长串扁平文本更能说明维度 */
+  const skuGroups = () => {
+    const groups = [];
+    const boxes = [...document.querySelectorAll(
+      '[class*="sku"] [class*="prop"],[class*="Sku"] [class*="prop"],[class*="skuProp"],[class*="sku-prop"]',
+    )].filter(visible).slice(0, 8);
+    for (const box of boxes) {
+      const label = clean((box.querySelector('[class*="label"],[class*="name"],[class*="title"]') || {}).textContent || '').slice(0, 20);
+      const values = [...box.querySelectorAll('li,span[title],[class*="value"],[class*="item"]')]
+        .filter(visible)
+        .map((node) => clean(node.getAttribute('title') || node.textContent || ''))
+        .filter((text) => text && text.length <= 40);
+      const unique = [...new Set(values)].slice(0, 30);
+      if (unique.length) groups.push({ name: label, values: unique });
+      if (groups.length >= 6) break;
+    }
+    return groups;
+  };
+
   const cardTitle = (card) => {
     const raw = card?.querySelector('[title]')?.getAttribute('title')
       || card?.querySelector('h1,h2,h3,[class*="title"],[class*="Title"]')?.textContent
@@ -144,6 +207,9 @@
         captureMode: 'detail',
         imageUrls: images,
         skuAttrs: skuAttrs(),
+        skuGroups: skuGroups(),
+        attributes: attributePairs(),
+        description: detailText(),
         collectedAt: new Date().toISOString(),
       },
     });

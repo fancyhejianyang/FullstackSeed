@@ -18,7 +18,7 @@ import {
 import { appendRecord } from './ledgerStore';
 import { computePrice } from './pricing';
 import { missingLabel } from './labels';
-import type { CategoryRulePayload, SkuRow, TemuTemplate, WriteRecord } from './types';
+import type { CategoryRulePayload, SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import ImageEditDialog from './ImageEditDialog.vue';
 import PreviewDialog from './PreviewDialog.vue';
 
@@ -28,8 +28,8 @@ const props = defineProps<{
   aiConfigId?: number;
   imageAiConfigId?: number;
   template: TemuTemplate | null;
-  /** 从商品处理台"查看/编辑"跳进来时，直接打开这一行 */
-  focusRow?: MiaoshouFullItem | null;
+  /** 从商品处理台"查看/编辑"跳进来时，直接打开这一行；1688 行带 kind=ali1688 */
+  focusRow?: MiaoshouFullItem | WorkRow | null;
 }>();
 const emit = defineEmits<{ (event: 'wrote', record: WriteRecord): void; (event: 'back'): void }>();
 
@@ -41,6 +41,8 @@ const pageNo = ref(1);
 const total = ref(0);
 const keyword = ref('');
 const activeRow = ref<MiaoshouFullItem | null>(null);
+/** 当前编辑的是妙手采集箱商品还是 1688 采集库商品：决定送 AI 的 sourceType */
+const activeSourceType = ref<'miaoshou' | 'ali1688'>('miaoshou');
 const detail = ref<Record<string, any> | null>(null);
 const detailLoading = ref(false);
 const result = ref<Record<string, any> | null>(null);
@@ -227,14 +229,29 @@ function switchSource() {
 
 function resetProduct() {
   activeRow.value = null; detail.value = null; result.value = null;
+  activeSourceType.value = 'miaoshou';
   rules.value = null; generatedImages.value = []; manualPriceKeys.value = new Set(); imageTab.value = 'generated';
 }
 
-async function chooseItem(row: MiaoshouFullItem) {
-  activeRow.value = row;
+async function chooseItem(row: MiaoshouFullItem | WorkRow) {
+  const workRow = row as WorkRow;
+  const isAli1688 = workRow?.kind === 'ali1688';
+  activeSourceType.value = isAli1688 ? 'ali1688' : 'miaoshou';
+  activeRow.value = row as MiaoshouFullItem;
   result.value = null; generatedImages.value = []; manualPriceKeys.value = new Set(); rules.value = null;
   imageTab.value = 'generated'; imageIndex.value = 0;
-  const id = itemId(row);
+
+  // 1688 行没有妙手明细 ID，采集资料就是全部事实来源，直接拿来编辑与重跑 AI
+  if (isAli1688) {
+    const payload = (workRow.payload ?? (workRow.raw as Record<string, any>)?.productData ?? workRow.raw ?? {}) as Record<string, any>;
+    const images = Array.isArray(workRow.images) ? workRow.images.filter(Boolean) : [];
+    detail.value = { ...payload, imgUrls: images.length ? images : payload.imgUrls };
+    imageTab.value = 'collected';
+    detailLoading.value = false;
+    return;
+  }
+
+  const id = itemId(row as MiaoshouFullItem);
   if (!id) { detail.value = row as Record<string, any>; return; }
   detailLoading.value = true;
   try {
@@ -282,6 +299,7 @@ async function runAi() {
       aiConfigId: props.aiConfigId,
       shopId: props.shopId,
       sourceData: detail.value ?? { title: '以图建品' },
+      sourceType: activeSourceType.value,
       imageUrls: modelImages(),
       categoryId: props.template?.categoryId || undefined,
       titleRule: props.template?.titleRule || undefined,
@@ -335,7 +353,13 @@ async function loadRules(cid: number) {
 function applyTemplatePrice(force: boolean) {
   if (!result.value?.skuMap || !props.template) return;
   const collectPrices = (detail.value?.skuMap ?? {}) as Record<string, any>;
-  const fallback = Number(detail.value?.price) || 0;
+  const rawPrice = detail.value?.price as unknown;
+  const fallback = typeof rawPrice === 'number'
+    ? rawPrice
+    : rawPrice && typeof rawPrice === 'object'
+      // 1688 采集价是 { price, promotionPrice, consignPrice } 结构，按代发价优先
+      ? Number((rawPrice as Record<string, unknown>).consignPrice ?? (rawPrice as Record<string, unknown>).promotionPrice ?? (rawPrice as Record<string, unknown>).price ?? 0) || 0
+      : 0;
   for (const [key, sku] of Object.entries(result.value.skuMap as Record<string, SkuRow>)) {
     if (!force && manualPriceKeys.value.has(key)) continue;
     const collect = Number(collectPrices[key]?.price ?? fallback) || 0;
@@ -429,6 +453,25 @@ function removeSku(key: string) {
   const map = { ...((result.value.skuMap ?? {}) as Record<string, SkuRow>) };
   delete map[key];
   result.value.skuMap = map;
+}
+
+/** 同款商品各规格的包装尺寸通常一致：把首个 SKU 的尺寸重量套到还空着的行上。 */
+function copySkuMeasures() {
+  if (!result.value?.skuMap) return;
+  const map = result.value.skuMap as Record<string, SkuRow>;
+  const rows = Object.values(map);
+  const first = rows.find((sku) => String(sku.length ?? '').trim() || String(sku.weight ?? '').trim());
+  if (!first) { ElMessage.warning('首个 SKU 还没有尺寸或重量可套用'); return; }
+  let filled = 0;
+  for (const sku of rows) {
+    for (const field of ['length', 'width', 'height', 'weight'] as const) {
+      if (!String(sku[field] ?? '').trim() && String(first[field] ?? '').trim()) {
+        sku[field] = first[field];
+        filled += 1;
+      }
+    }
+  }
+  ElMessage.success(filled ? `已补齐 ${filled} 个尺寸/重量字段` : '所有 SKU 的尺寸重量都已填写');
 }
 
 function validateBeforeWrite(): string {
@@ -722,6 +765,7 @@ defineExpose({
               </el-table>
               <div class="sku-foot">
                 <el-button size="small" @click="addSku">+ 增加 SKU</el-button>
+                <el-button size="small" @click="copySkuMeasures">同首个 SKU 尺寸</el-button>
                 <el-button size="small" :disabled="!props.template" @click="applyTemplatePrice(true)">按模板重算价格</el-button>
                 <span class="hint">模板：{{ template ? `${template.pricing.mode} · 系数 ${template.pricing.coefficient}` : '未选模板' }}</span>
               </div>

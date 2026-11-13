@@ -416,6 +416,7 @@ onMounted(async () => {
           <Button icon="Picture" :confirm="false" @click="imageVisible = true">图片搜索</Button>
           <Button icon="Download" :confirm="false" :disabled="!items.length" @click="saveCurrentResults">采集当前结果</Button>
           <Button icon="List" :confirm="false" @click="openCollectionRecords">采集记录</Button>
+          <Button icon="MagicStick" :confirm="false" @click="router.push('/sourcing/miaoshou-temu-full')">AI 上架工作台</Button>
           <Button icon="Goods" :confirm="false" @click="router.push('/sourcing/temu-drafts')">Temu 刊登草稿</Button>
           <Button icon="Shop" :confirm="false" @click="router.push('/shops')">Temu 店铺</Button>
           <Button icon="Timer" :confirm="false" @click="openCollections">定时采集</Button>

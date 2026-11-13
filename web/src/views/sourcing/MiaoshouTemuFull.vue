@@ -43,7 +43,7 @@ const templateSyncing = ref(false);
 const recordsTicket = ref(0);
 const recordDetail = ref<WriteRecord | null>(null);
 const recordVisible = ref(false);
-const editorRow = ref<MiaoshouFullItem | null>(null);
+const editorRow = ref<MiaoshouFullItem | WorkRow | null>(null);
 const workRef = ref<InstanceType<typeof ProductWorkbench> | null>(null);
 const tableRef = ref<InstanceType<typeof ProductTable> | null>(null);
 
@@ -123,8 +123,8 @@ function onWrote() {
 }
 
 function openEditor(row: WorkRow) {
-  // 编辑页只服务妙手采集箱商品；1688 行在列表里走「数据集」查看，不进编辑页
-  editorRow.value = row.raw as MiaoshouFullItem;
+  // 妙手行与 1688 行都进同一个编辑页：1688 商品也需要在这里核对 AI 属性并人工填价
+  editorRow.value = row;
   view.value = 'editor';
 }
 

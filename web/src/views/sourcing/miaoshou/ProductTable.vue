@@ -555,11 +555,10 @@ function openJson(row: WorkRow) {
   detailJson.value = JSON.stringify(info ?? row.raw, null, 2);
   detailVisible.value = true;
 }
-/** 预览里的「打开完整详情」= 进单商品编辑页，那里能改属性、SKU、图片 */
+/** 预览里的「打开完整详情」= 进单商品编辑页，那里能改属性、SKU、图片与价格 */
 function openEditorFromPreview() {
   if (!previewRow.value) return;
   previewVisible.value = false;
-  if (previewRow.value.kind === 'ali1688') { openJson(previewRow.value); return; }
   emit('edit', previewRow.value);
 }
 
@@ -726,8 +725,7 @@ defineExpose({ loadItems });
               </template>
               <template v-else-if="item.phase === 'missing'">
                 <el-button text size="small" type="primary" @click="openPreview(item.row, $index)">去补齐</el-button>
-                <el-button v-if="item.row.kind === 'miaoshou'" text size="small" @click="emit('edit', item.row)">编辑</el-button>
-                <el-button v-else text size="small" @click="openJson(item.row)">数据</el-button>
+                <el-button text size="small" @click="emit('edit', item.row)">编辑</el-button>
               </template>
               <template v-else-if="item.phase === 'failed'">
                 <el-button text size="small" type="primary" @click="enqueue([item.key])">重试</el-button>

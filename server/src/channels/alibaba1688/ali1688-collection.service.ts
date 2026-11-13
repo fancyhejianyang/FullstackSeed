@@ -39,14 +39,23 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
     const normalized = items.filter((item) => {
       try { const url = new URL(item.detailUrl); return url.protocol === 'https:' && (url.hostname === '1688.com' || url.hostname.endsWith('.1688.com')); }
       catch { return false; }
-    }).map((item) => ({
-      offerId: Number(item.offerId), title: item.title, titleTrans: null, imageUrl: item.imageUrl ?? null,
-      detailUrl: item.detailUrl, price: { price: item.price ?? null, promotionPrice: null, consignPrice: null, currency: item.currency ?? 'CNY' },
-      monthSold: null, repurchaseRate: null, minOrderQuantity: null, tradeScore: null,
-      seller: { openId: null, medalLevel: null, serviceScore: null }, shippingTimeGuarantee: null,
-      isOnePsale: false, isSelection: false,
-      raw: { ...(JSON.stringify(item.sourceSnapshot ?? {}).length <= 8000 ? item.sourceSnapshot : {}), browserCapture: true, sourcePage: item.detailUrl, collectedAt: new Date().toISOString() },
-    })).filter((item) => Number.isSafeInteger(item.offerId) && item.offerId > 0);
+    }).map((item) => {
+      // 详情页快照现在含属性表与详情描述，体积比旧版大；
+      // 超限时不能再整份丢掉（否则 AI 又拿不到材质/尺寸），只裁掉最占地方的描述。
+      const snapshot = (item.sourceSnapshot ?? {}) as Record<string, unknown>;
+      const oversized = JSON.stringify(snapshot).length > 20000;
+      const safeSnapshot = oversized
+        ? { ...snapshot, description: String(snapshot.description ?? '').slice(0, 1500) }
+        : snapshot;
+      return {
+        offerId: Number(item.offerId), title: item.title, titleTrans: null, imageUrl: item.imageUrl ?? null,
+        detailUrl: item.detailUrl, price: { price: item.price ?? null, promotionPrice: null, consignPrice: null, currency: item.currency ?? 'CNY' },
+        monthSold: null, repurchaseRate: null, minOrderQuantity: null, tradeScore: null,
+        seller: { openId: null, medalLevel: null, serviceScore: null }, shippingTimeGuarantee: null,
+        isOnePsale: false, isSelection: false,
+        raw: { ...safeSnapshot, browserCapture: true, sourcePage: item.detailUrl, collectedAt: new Date().toISOString() },
+      };
+    }).filter((item) => Number.isSafeInteger(item.offerId) && item.offerId > 0);
     return this.collect(normalized, 'browser_extension');
   }
   async listProducts(page = 1, pageSize = 20) {
