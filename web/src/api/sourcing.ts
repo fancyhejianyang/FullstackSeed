@@ -285,10 +285,10 @@ export function saveSourcingProducts(items: SourcingProduct[]) {
 }
 
 export function listCollectedSourcingProducts(params: { page?: number; pageSize?: number } = {}) {
-  return request.get<unknown, { list: Array<{ id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string; productData: SourcingProduct; collectedAt: string; source: string }>; total: number; page: number; pageSize: number }>('/channels/1688/collections/products', { params });
+  return request.get<unknown, { list: Array<{ id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string; productData: SourcingProduct; collectedAt: string; source: string; client?: string | null }>; total: number; page: number; pageSize: number }>('/channels/1688/collections/products', { params });
 }
 
-export interface Ali1688BrowserTokenInfo { id: number; name: string; tokenPrefix: string; isActive: boolean; expiresAt: string; lastUsedAt: string | null; createdAt: string }
+export interface Ali1688BrowserTokenInfo { id: number; name: string; tokenPrefix: string; isActive: boolean; expiresAt: string; lastUsedAt: string | null; lastClient: string | null; createdAt: string }
 export function listAli1688BrowserTokens() {
   return request.get<unknown, Ali1688BrowserTokenInfo[]>('/channels/1688/browser-tokens');
 }

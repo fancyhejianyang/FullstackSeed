@@ -1,4 +1,5 @@
 const state = document.getElementById('state');
+const collectButton = document.getElementById('collect');
 const LEGACY_DEFAULT_URL = 'http://localhost';
 const LOCAL_DEV_URL = 'http://localhost:4000';
 
@@ -20,12 +21,15 @@ async function loadConfig() {
 
 (async () => {
   const { notice } = await loadConfig();
-  if (notice) state.textContent = notice;
+  const client = await FS1688.ensure();
+  const suffix = client.lastCollectAt
+    ? `　上次采集 ${new Date(client.lastCollectAt).toLocaleString('zh-CN', { hour12: false })}`
+    : '';
+  state.textContent = notice || `本浏览器：${FS1688.describe(client)}${suffix}`;
 })();
 
-document.getElementById('collect').addEventListener('click', async () => {
-  const button = document.getElementById('collect');
-  button.disabled = true;
+collectButton.addEventListener('click', async () => {
+  collectButton.disabled = true;
   let target = '';
   try {
     const { config } = await loadConfig();
@@ -38,20 +42,27 @@ document.getElementById('collect').addEventListener('click', async () => {
     const items = result?.result || [];
     if (!items.length) throw new Error('当前页面没有识别到商品。请打开商品详情或包含商品卡片的列表页。');
     state.textContent = `正在回传 ${items.length} 件商品…`;
+    const client = await FS1688.payload();
     const response = await fetch(`${config.baseUrl}/api/channels/1688/collections/browser-import`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-1688-collector-token': config.collectorToken },
-      body: JSON.stringify({ items }),
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-1688-collector-token': config.collectorToken,
+      },
+      body: JSON.stringify({ items, client }),
     });
     const payload = await response.json().catch(() => ({}));
     if (response.status === 401) throw new Error(`令牌与 ${target} 上的后端不匹配。请确认令牌是在同一个地址生成的（80 端口与 4000 端口是两套独立数据库）。`);
+    if (response.status === 403) throw new Error('当前令牌没有采集写入权限，请重新生成插件令牌。');
     if (!response.ok || payload.success === false) throw new Error(payload.message || `回传失败（${response.status}）`);
     const data = payload.data || payload;
-    state.textContent = `完成：已保存 ${data.saved ?? items.length} 件商品`;
+    await FS1688.markCollected();
+    state.textContent = `完成：已保存 ${data.saved ?? items.length} 件商品（${client.browser}）`;
   } catch (error) {
     const raw = error?.message || '';
     state.textContent = /failed to fetch|networkerror|load failed/i.test(raw)
       ? `连不上 ${target || '后端'}，请确认该地址的 FullstackSeed 后端已启动。`
       : (raw || '采集失败');
   }
-  finally { button.disabled = false; }
+  finally { collectButton.disabled = false; }
 });

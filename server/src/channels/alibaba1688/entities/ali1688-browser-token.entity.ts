@@ -12,4 +12,6 @@ export class Ali1688BrowserToken extends BaseEntity {
   @Column({ type: 'tinyint', default: true }) isActive: boolean;
   @Column({ type: 'datetime' }) expiresAt: Date;
   @Column({ type: 'datetime', nullable: true }) lastUsedAt: Date | null;
+  /** 最近一次回传的客户端，例如「Edge · 办公室电脑」；用于分辨多个浏览器共用令牌时的来源 */
+  @Column({ type: 'varchar', length: 120, nullable: true }) lastClient: string | null;
 }

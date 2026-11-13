@@ -46,9 +46,37 @@ export class Ali1688Controller {
   @Public()
   @Post('collections/browser-import')
   async importFromBrowser(@Headers('x-1688-collector-token') token: string, @Body() body: Ali1688BrowserCaptureDto) {
-    await this.browserTokens.authenticate(token);
+    await this.browserTokens.authenticate(token, this.describeClient(body?.client));
     if (!Array.isArray(body?.items)) return { saved: 0 };
-    return this.collection.collectFromBrowser(body.items);
+    return this.collection.collectFromBrowser(body.items, body?.client);
+  }
+
+  /**
+   * 插件「测试连接」用：只验令牌与连通性，不写任何数据。
+   * 多浏览器场景下先在这里确认两个浏览器都能连上同一套后端。
+   * 来源标签走查询参数（HTTP 头只允许 ASCII，中文设备名会被浏览器直接拒绝）。
+   */
+  @Public()
+  @Get('collector/ping')
+  async pingCollector(@Headers('x-1688-collector-token') token: string, @Query('client') clientLabel?: string) {
+    const info = await this.browserTokens.authenticate(token, this.describeClient(undefined, clientLabel));
+    return { ok: true, tokenName: info.name, tokenPrefix: info.tokenPrefix, serverTime: new Date().toISOString() };
+  }
+
+  /** 浏览器 + 设备名合成可读来源，例如「Edge · 办公室电脑」 */
+  private describeClient(client?: { browser?: string; deviceName?: string }, rawLabel?: string) {
+    const browser = (client?.browser ?? '').trim();
+    const device = (client?.deviceName ?? '').trim();
+    const header = this.decodeLabel(rawLabel).trim();
+    const label = browser && device && device !== browser
+      ? `${browser} · ${device}`
+      : (device || browser || header);
+    return label ? label.slice(0, 120) : null;
+  }
+
+  private decodeLabel(value?: string) {
+    if (!value) return '';
+    try { return decodeURIComponent(value); } catch { return value; }
   }
 
   @Get('collections/products')
