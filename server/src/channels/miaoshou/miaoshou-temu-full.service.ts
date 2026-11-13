@@ -768,11 +768,30 @@ export class MiaoshouTemuFullService {
       missing.delete(field);
       missing.delete(field.replace(/^attributes\./, ''));
     }
+    // 统一成 attributes.<name> 一种形态，避免同一属性在缺项里出现两条。
+    for (const field of [...missing]) {
+      if (field.startsWith('attributes.')) continue;
+      if (productRules.some((rule) => String(rule.name) === field)) {
+        missing.delete(field);
+        missing.add(`attributes.${field}`);
+      }
+    }
     const chosenByRef = this.chosenByRef(
       attributes.map((attribute) => ({ pid: Number(attribute.pid), vid: Number(attribute.vid) })),
       productIndex,
     );
     const notApplicable = this.notApplicableRuleNames(attributes);
+    // 模型经常把"当前不适用"的条件属性也列成缺项（选了金属材料却报木材类型），
+    // 这里按可见性把这类假缺项剔掉，否则人工会被永远补不完的字段卡住。
+    for (const field of [...missing]) {
+      const name = field.replace(/^attributes\./, '');
+      const rule = productRules.find((item) => String(item.name) === name);
+      if (!rule) continue;
+      if (!this.isAttributeVisible(rule, chosenByRef) || notApplicable.has(name)) {
+        missing.delete(field);
+        missing.delete(`attributes.${name}`);
+      }
+    }
     for (const rule of productRules) {
       if (!rule.required) continue;
       // 条件属性不满足展示条件时，平台本身就不要求填；
