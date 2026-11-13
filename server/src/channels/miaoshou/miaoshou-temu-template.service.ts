@@ -61,6 +61,7 @@ export interface TemuTemplateInput {
   packageNote?: string;
   pricing?: Record<string, unknown> | null;
   selectedPids?: number[] | null;
+  attributeDefaults?: Array<{ pid: number; vid: number }> | null;
 }
 
 /**
@@ -127,6 +128,7 @@ export class MiaoshouTemuTemplateService {
         sortOrder: index,
         pricing: { ...DEFAULT_PRICING },
         selectedPids: [],
+        attributeDefaults: [],
         updatedAt: new Date(),
       } as MiaoshouTemuTemplate),
     );
@@ -155,6 +157,11 @@ export class MiaoshouTemuTemplateService {
       packageNote: input.packageNote ?? '',
       pricing: input.pricing && typeof input.pricing === 'object' ? input.pricing : { ...DEFAULT_PRICING },
       selectedPids: Array.isArray(input.selectedPids) ? input.selectedPids.map(Number).filter((pid) => Number.isFinite(pid) && pid > 0) : [],
+      attributeDefaults: Array.isArray(input.attributeDefaults)
+        ? input.attributeDefaults
+          .map((item) => ({ pid: Number(item?.pid), vid: Number(item?.vid) }))
+          .filter((item) => Number.isFinite(item.pid) && item.pid > 0 && Number.isFinite(item.vid) && item.vid > 0)
+        : [],
       sortOrder: index,
       updatedAt: new Date(),
     });
@@ -177,6 +184,7 @@ export class MiaoshouTemuTemplateService {
       packageNote: row.packageNote ?? '',
       pricing: { ...DEFAULT_PRICING, ...(row.pricing ?? {}) },
       selectedPids: row.selectedPids ?? [],
+      attributeDefaults: Array.isArray(row.attributeDefaults) ? row.attributeDefaults : [],
       updatedAt: row.updatedAt instanceof Date ? row.updatedAt.getTime() : Date.now(),
     };
   }

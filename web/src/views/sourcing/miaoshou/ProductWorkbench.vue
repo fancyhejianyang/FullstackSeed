@@ -89,6 +89,20 @@ const skuRows = computed<Array<{ key: string; sku: SkuRow }>>(() => {
 });
 const requiredRules = computed(() => (rules.value?.productAttributeRules ?? []).filter((rule) => rule.required));
 const missingFields = computed<string[]>(() => (Array.isArray(result.value?.missingFields) ? (result.value!.missingFields as string[]) : []));
+/** 妙手的缺项键是 `attributes.材料`、`skuMap.;Black;;.length` 这种，直接摊给用户看不懂。 */
+function missingLabel(field: string): string {
+  if (field === 'productOriginProvince') return '产地省份';
+  if (field === 'outerPackageImgUrls') return '外包装图';
+  if (field.startsWith('attributes.')) return `${field.slice('attributes.'.length)}（属性）`;
+  const sku = field.match(/^skuMap\.(.+)\.(length|width|height|weight)$/);
+  if (sku) {
+    const label: Record<string, string> = { length: '长', width: '宽', height: '高', weight: '重量' };
+    const unit = sku[2] === 'weight' ? '克' : 'cm';
+    return `SKU 规格：${label[sku[2]]}（${unit}）`;
+  }
+  if (field.startsWith('skuMap.')) return `SKU 规格：${field.replace(/^skuMap\./, '')}`;
+  return field;
+}
 const resolvedRequired = computed(() => {
   const selected = new Set<number>((result.value?.attributes ?? []).map((item: any) => Number(item.pid)));
   return requiredRules.value.filter((rule) => selected.has(rule.pid)).length;
@@ -282,6 +296,9 @@ async function runAi() {
       titleRule: props.template?.titleRule || undefined,
       originCountry: props.template?.originCountry || undefined,
       originProvince: props.template?.originProvince || undefined,
+      // 模板勾选的属性让 AI 重点输出；配了默认值的，AI 判断不出来就按默认值补。
+      selectedPids: props.template?.selectedPids?.length ? props.template.selectedPids : undefined,
+      attributeDefaults: props.template?.attributeDefaults?.length ? props.template.attributeDefaults : undefined,
     });
     const body: any = (response as any)?.data ?? response;
     const info = body?.siteCollectItemInfo ?? (response as any)?.siteCollectItemInfo ?? body;
@@ -724,7 +741,7 @@ defineExpose({
             <div class="card">
               <div class="card-head"><h4>缺失项</h4><span class="hint">补齐后才允许写入</span></div>
               <div v-if="missingFields.length" class="missing-list">
-                <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ field }}</el-tag>
+                <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
               </div>
               <div v-else class="hint ok">没有缺失项</div>
             </div>

@@ -446,6 +446,10 @@ export class MiaoshouTemuFullService {
     titleRule?: string;
     originCountry?: string;
     originProvince?: string;
+    /** 模板里配的属性默认值：AI 没给该属性时按它补齐，并记入 defaultedFields。 */
+    attributeDefaults?: Array<{ pid: number; vid: number }>;
+    /** 模板里勾选的属性：作为"必须输出"的提示，缺了仍会被必填校验兜住。 */
+    selectedPids?: number[];
   }) {
     if (!Number.isInteger(payload.aiConfigId) || !payload.sourceData || typeof payload.sourceData !== 'object') {
       throw new BadRequestException('请提供 AI 配置和商品采集资料');
@@ -484,7 +488,7 @@ export class MiaoshouTemuFullService {
         : '',
     ].filter(Boolean).join('；');
     const task = {
-      instruction: `把输入的货源商品资料转换成妙手 Temu 全托采集箱的 siteCollectItemInfo 数据。只输出 JSON 对象，不要 Markdown。必须严格使用给定的类目属性规则和商品选项中的 ID/枚举：attributes 的 pid/vid 只能取自 productAttributeRules，saleAttributes 的 parentSpecId 只能取自 saleAttributeRules。cid 已由系统选定，原样返回。collectBoxDetailShopList 由系统填写，可留空数组。skuMap 的键沿用货源商品 skuMap 的键格式。不得编造商品事实；资料无法确认的必填属性必须列入 missingFields，不能猜。注意：必填属性里含"是否带电池""供电方式""工作电压""插头规格"等电气项时，若商品本身不具备该特征，请选择规则里明确表达的否定或中性选项（例如"否""无需接电使用"），这属于事实而非猜测；不要为此类属性填 missingFields。同理，带 showCondition 的属性只在父属性取值命中时才需要填。SKU价格 price 暂填 0 并列入 priceFields，人工负责补价。保留商品真实外观，图片只返回适合商品主图/轮播图的 URL，不得改变商品本体或添加误导性配件。${templateNotes}`,
+      instruction: `把输入的货源商品资料转换成妙手 Temu 全托采集箱的 siteCollectItemInfo 数据。只输出 JSON 对象，不要 Markdown。必须严格使用给定的类目属性规则和商品选项中的 ID/枚举：attributes 的 pid/vid 只能取自 productAttributeRules，saleAttributes 的 parentSpecId 只能取自 saleAttributeRules。cid 已由系统选定，原样返回。collectBoxDetailShopList 由系统填写，可留空数组。skuMap 的键沿用货源商品 skuMap 的键格式。不得编造商品事实；资料无法确认的必填属性必须列入 missingFields，不能猜。注意：必填属性里含"是否带电池""供电方式""工作电压""插头规格"等电气项时，若商品本身不具备该特征，请选择规则里明确表达的否定或中性选项（例如"否""无需接电使用"），这属于事实而非猜测；不要为此类属性填 missingFields。同理，带 showCondition 的属性只在父属性取值命中时才需要填。SKU价格 price 暂填 0 并列入 priceFields，人工负责补价。attributeDefaults 是运营在模板里定好的人工默认取值，资料判断不出来时直接采用，不要再列进 missingFields；templateSelectedPids 是模板勾选的重点属性，能判断的都要输出。保留商品真实外观，图片只返回适合商品主图/轮播图的 URL，不得改变商品本体或添加误导性配件。${templateNotes}`,
       targetShape: {
         siteCollectItemInfo: {
           collectBoxDetailShopList: [{ shopId: 'number', site: 'string' }], title: 'string', multiLanguageTitleMap: {}, itemNum: 'string', productOriginCountry: 'string', productOriginProvince: 'string|null', imgUrls: ['https URL'], isBasePlate: '0|1|2', outerPackageShape: 'enum', outerPackageType: 'enum', outerPackageImgUrls: ['https URL'], goodsLayerDecorationReqs: [{ type: 'image|text', content: {} }], cid: 'string', attributes: [], saleAttributes: [], skuMap: { '<sku-key>': { itemNum: 'string', length: 'cm', width: 'cm', height: 'cm', imgUrl: 'https URL', price: '', weight: 'grams', netWeight: 'grams|null' } }, manufacturingLocationRegionShortNameList: ['string'], missingFields: ['string'], priceFields: ['skuMap.*.price'],
@@ -497,6 +501,8 @@ export class MiaoshouTemuFullService {
       images: imageUrls,
       imageFacts,
       templateNotes: templateNotes || undefined,
+      attributeDefaults: payload.attributeDefaults?.length ? payload.attributeDefaults : undefined,
+      templateSelectedPids: payload.selectedPids?.length ? payload.selectedPids : undefined,
     };
     const response = await this.aiProviders.callChat({
       id: config.providerId ?? undefined,
@@ -517,7 +523,15 @@ export class MiaoshouTemuFullService {
       console.warn(`[TemuFull] 模型输出缺少商品结构，前 300 字：${response.answer.slice(0, 300)}`);
       throw new BadRequestException('AI 返回内容缺少 siteCollectItemInfo（模型可能只给了说明文字），请重试或换个模型配置');
     }
-    const normalized = this.applyCategoryRules(info, categoryRules, shopTarget, categoryId, await this.loadOriginCountries().catch(() => []));
+    const normalized = this.applyCategoryRules(
+      info,
+      categoryRules,
+      shopTarget,
+      categoryId,
+      await this.loadOriginCountries().catch(() => []),
+      payload.attributeDefaults,
+      { country: payload.originCountry, province: payload.originProvince },
+    );
     return { siteCollectItemInfo: normalized };
   }
 
@@ -652,12 +666,17 @@ export class MiaoshouTemuFullService {
     shopTarget: { shopId: number; site: string } | null,
     categoryId: string,
     originCountries: OriginCountry[] = [],
+    attributeDefaults: Array<{ pid: number; vid: number }> = [],
+    originFallback: { country?: string; province?: string } = {},
   ) {
     // 产地先归一：国家折成 ISO 两位码，省份折成妙手地区 ID；
     // 后面的必填判定要按折算后的值判断，否则拿到中文省份名会误判成"没填"。
+    // 模型经常把产地原样丢掉，这时回落到模板里配的默认产地——它本来就是运营定的业务事实。
     const source: Record<string, unknown> = { ...info };
-    source.productOriginCountry = this.normalizeCountry(info.productOriginCountry);
-    const provinceCode = this.resolveProvinceWithDict(originCountries, source.productOriginCountry, info.productOriginProvince);
+    source.productOriginCountry = this.normalizeCountry(info.productOriginCountry)
+      || this.normalizeCountry(originFallback.country);
+    const provinceInput = String(info.productOriginProvince ?? '').trim() || String(originFallback.province ?? '').trim();
+    const provinceCode = this.resolveProvinceWithDict(originCountries, source.productOriginCountry, provinceInput);
     if (provinceCode) source.productOriginProvince = provinceCode;
 
     const envelope = (categoryRules ?? {}) as Record<string, unknown>;
@@ -701,6 +720,27 @@ export class MiaoshouTemuFullService {
       }
     }
 
+    // 模板里配了属性默认值：模型没给、且该属性在规则内合法时补上。
+    // 只补"当前可见"的属性，否则会把不适用（如不带电池却补电池容量）的属性塞进去。
+    const defaultedAttributeFields: string[] = [];
+    if (productRules.length && attributeDefaults.length) {
+      const pickedPids = new Set(attributes.map((attribute) => Number(attribute.pid)));
+      const visibleRef = this.chosenByRef(
+        attributes.map((attribute) => ({ pid: Number(attribute.pid), vid: Number(attribute.vid) })),
+        productIndex,
+      );
+      for (const item of attributeDefaults) {
+        const pid = Number(item?.pid);
+        const vid = Number(item?.vid);
+        const hit = productIndex.get(pid);
+        if (!hit || !hit.values.has(vid) || pickedPids.has(pid)) continue;
+        if (!this.isAttributeVisible(hit.rule, visibleRef)) continue;
+        attributes.push({ pid, vid, name: hit.rule.name, value: hit.values.get(vid) as string });
+        pickedPids.add(pid);
+        defaultedAttributeFields.push(`attributes.${hit.rule.name}`);
+      }
+    }
+
     const saleIndex = new Map<number, string>();
     for (const rule of saleRules) {
       const specId = Number(rule.parentSpecId);
@@ -723,6 +763,11 @@ export class MiaoshouTemuFullService {
     const missing = new Set(
       (Array.isArray(source.missingFields) ? source.missingFields : []).map((item) => String(item)).filter(Boolean),
     );
+    // 已经用模板默认值补上的属性，不再算缺项（模型可能只写了"材料"或"attributes.材料"两种形态）。
+    for (const field of defaultedAttributeFields) {
+      missing.delete(field);
+      missing.delete(field.replace(/^attributes\./, ''));
+    }
     const chosenByRef = this.chosenByRef(
       attributes.map((attribute) => ({ pid: Number(attribute.pid), vid: Number(attribute.vid) })),
       productIndex,
@@ -748,7 +793,7 @@ export class MiaoshouTemuFullService {
       missingFields: [...missing],
     };
     // 妙手把这几项做成必填，模型经常不给；按最保守的默认值补齐并如实记账，别假装是模型推出来的。
-    const defaulted: string[] = [];
+    const defaulted: string[] = [...defaultedAttributeFields];
     if (normalized.outerPackageShape === undefined || normalized.outerPackageShape === null || normalized.outerPackageShape === '') {
       normalized.outerPackageShape = 1; // 长方体
       defaulted.push('outerPackageShape');

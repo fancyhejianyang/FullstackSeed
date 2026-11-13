@@ -1,5 +1,15 @@
 # CHANGELOG
 
+### 2026-11-13 妙手 Temu 全托：模板属性默认值 + 必填项闭环
+
+- 修掉一处「假功能」：模板里勾选的属性（`selectedPids`）此前只在前端统计个数，**从未传给后端**。现在勾选项与属性默认值一起进转换任务，模型按勾选取值优先输出。
+- 新增属性默认值 `attributeDefaults`（模板表新增 json 列 + 前后端读写）：勾选任一属性后可挑一个官方选项作为默认值；AI 从资料判断不出时由服务端补上，并记进 `defaultedFields`（形如 `attributes.是否带电池`），同时把对应条目从 `missingFields` 里移除——补了什么、补的是默认值，都留痕。
+- 属性面板新增三个动作：「勾选全部必填」「非电器预设」「清空」。非电器预设会把「是否带电池=否」「供电方式=无需接电使用」一并选上，连带豁免电池类型/数量/容量、工作电压、插头规格等 6 个必填项（摆件、笔筒这类商品一次搞定；灯具、充电类不要点）。
+- 产地兜底：之前模板里的默认产地只作为提示词喂给模型，模型不回传就丢了。现在 `applyCategoryRules` 在模型缺省时回落到模板产地，再统一折算成地区 ID。
+- 缺失项标签改成中文可读：`skuMap.;Black;;.length` → 「SKU 规格：长（cm）」，`attributes.材料` → 「材料（属性）」，`productOriginProvince` → 「产地省份」。
+- 实测（真实链路）：`ai/transform` 一次跑到 `missingFields: []`（12140 摆件，模板 5 项默认值生效，`是否带电池` 记为默认补齐）；换一次运行、采集资料本身没有尺寸重量时，缺项只剩 SKU 长宽高与重量，属于真实数据缺口，在工作台 SKU 表格里填 4 个数即可写入。
+- 修改文件：`server/src/channels/miaoshou/{entities/miaoshou-temu-template.entity.ts,miaoshou-temu-template.service.ts,miaoshou-temu-full.service.ts,miaoshou.controller.ts}`、`web/src/views/sourcing/miaoshou/{types.ts,templateStore.ts,AiTemplatePanel.vue,ProductWorkbench.vue}`、本文件。
+
 ### 2026-11-13 妙手 Temu 全托：打通产地省份校验
 
 - 定位并解决上一版遗留的 `productOriginProvince` 阻塞。妙手这个字段**既不收中文名（广东省/广东）也不收拼音、`GD`、`CN-GD`、行政区划码（440000）或纯数字 ID**，只收它自己的 14 位地区 ID（广东省 = `43000000000006`，全国 31 个省份都是 `4300000…` 段）。

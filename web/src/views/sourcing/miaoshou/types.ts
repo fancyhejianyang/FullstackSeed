@@ -37,6 +37,8 @@ export interface TemuTemplate {
   pricing: PricingRule;
   /** 已勾选的官方属性 pid，用于在商品里优先展示 */
   selectedPids: number[];
+  /** 属性默认取值：AI 判断不出来时按它补齐，并记进 defaultedFields */
+  attributeDefaults: Array<{ pid: number; vid: number }>;
   updatedAt: number;
 }
 

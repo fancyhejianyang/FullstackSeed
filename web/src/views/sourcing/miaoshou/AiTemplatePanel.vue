@@ -107,9 +107,71 @@ function togglePid(pid: number, checked: boolean) {
   if (!active.value) return;
   const set = new Set(active.value.selectedPids);
   if (checked) set.add(pid);
-  else set.delete(pid);
+  else {
+    set.delete(pid);
+    // 取消勾选就把默认值一起清掉，避免"没选却仍按默认值写入"。
+    active.value.attributeDefaults = (active.value.attributeDefaults ?? []).filter((item) => item.pid !== pid);
+  }
   active.value.selectedPids = [...set];
   touch();
+}
+
+function defaultVid(pid: number) {
+  return active.value?.attributeDefaults?.find((item) => item.pid === pid)?.vid;
+}
+
+function setDefaultVid(pid: number, vid: unknown) {
+  if (!active.value) return;
+  const rest = (active.value.attributeDefaults ?? []).filter((item) => item.pid !== pid);
+  const next = Number(vid);
+  if (Number.isFinite(next) && next > 0) rest.push({ pid, vid: next });
+  active.value.attributeDefaults = rest;
+  touch();
+}
+
+/** 必填属性一次全勾上：勾选只是让 AI 重点输出 + 允许配默认值，真正的完整性仍由必填校验兜底。 */
+function selectAllRequired() {
+  if (!active.value || !rules.value) return;
+  const required = rules.value.productAttributeRules.filter((rule) => rule.required).map((rule) => rule.pid);
+  active.value.selectedPids = [...new Set([...active.value.selectedPids, ...required])];
+  touch();
+}
+
+function clearSelection() {
+  if (!active.value) return;
+  active.value.selectedPids = [];
+  active.value.attributeDefaults = [];
+  touch();
+}
+
+/**
+ * 非电器商品预设：把"是否带电池=否""供电方式=无需接电使用"选上。
+ * 这两项会连带豁免电池类型/数量/容量、工作电压、插头规格等必填项，
+ * 摆件、笔筒这类商品基本都适用；灯具、充电类商品别点这个按钮。
+ */
+function presetNonElectric() {
+  if (!active.value || !rules.value) return;
+  const wanted: Array<[string, RegExp]> = [
+    ['是否带电池', /^否$/],
+    ['供电方式', /无需接电/],
+  ];
+  const pids = new Set(active.value.selectedPids);
+  const defaults = [...(active.value.attributeDefaults ?? [])];
+  let hit = 0;
+  for (const [name, pattern] of wanted) {
+    const rule = rules.value.productAttributeRules.find((item) => item.name === name);
+    const value = rule?.values.find((item) => pattern.test(item.name));
+    if (!rule || !value) continue;
+    pids.add(rule.pid);
+    const rest = defaults.filter((item) => item.pid !== rule.pid);
+    rest.push({ pid: rule.pid, vid: value.vid });
+    defaults.splice(0, defaults.length, ...rest);
+    hit += 1;
+  }
+  active.value.selectedPids = [...pids];
+  active.value.attributeDefaults = defaults;
+  touch();
+  ElMessage.success(hit ? `已套用非电器预设（${hit} 项），电池与电压类必填自动豁免` : '当前类目没有电池/供电相关属性');
 }
 
 async function loadRules() {
@@ -260,22 +322,40 @@ watch(originCountries, () => { alignOrigin(); });
         <div class="card">
           <div class="card-head">
             <h4>产品属性</h4>
-            <span class="hint">已选 {{ active.selectedPids.length }} / {{ rules?.productAttributeRules.length ?? 0 }}，必填 {{ selectedRequired }}/{{ requiredCount }}</span>
+            <div class="attr-actions">
+              <span class="hint">已选 {{ active.selectedPids.length }} / {{ rules?.productAttributeRules.length ?? 0 }}，必填 {{ selectedRequired }}/{{ requiredCount }}</span>
+              <el-button text type="primary" size="small" :disabled="!rules" @click="selectAllRequired">勾选全部必填</el-button>
+              <el-button text type="primary" size="small" :disabled="!rules" @click="presetNonElectric">非电器预设</el-button>
+              <el-button text size="small" :disabled="!active.selectedPids.length" @click="clearSelection">清空</el-button>
+            </div>
           </div>
           <div v-if="rulesLoading" class="hint">读取类目官方属性…</div>
           <div v-else-if="rulesError" class="hint err">{{ rulesError }}</div>
           <div v-else-if="!rules" class="hint">先在左侧绑定类目，再从妙手官方规则里勾选常用属性。</div>
           <div v-else class="attr-list">
-            <el-checkbox
-              v-for="rule in rules.productAttributeRules"
-              :key="rule.pid"
-              :model-value="active.selectedPids.includes(rule.pid)"
-              @change="(checked: any) => togglePid(rule.pid, Boolean(checked))"
-            >
-              {{ rule.name }}<span v-if="rule.required" class="required">*</span>
-              <span class="attr-count">{{ rule.values.length }} 项</span>
-            </el-checkbox>
+            <div v-for="rule in rules.productAttributeRules" :key="rule.pid" class="attr-row">
+              <el-checkbox
+                :model-value="active.selectedPids.includes(rule.pid)"
+                @change="(checked: any) => togglePid(rule.pid, Boolean(checked))"
+              >
+                {{ rule.name }}<span v-if="rule.required" class="required">*</span>
+                <span class="attr-count">{{ rule.values.length }} 项</span>
+              </el-checkbox>
+              <el-select
+                v-if="active.selectedPids.includes(rule.pid)"
+                :model-value="defaultVid(rule.pid)"
+                size="small"
+                filterable
+                clearable
+                class="attr-default"
+                placeholder="默认值（AI 判断不出时补）"
+                @change="(value: any) => setDefaultVid(rule.pid, value)"
+              >
+                <el-option v-for="value in rule.values" :key="value.vid" :label="value.name" :value="value.vid" />
+              </el-select>
+            </div>
           </div>
+          <p class="hint">勾选后可选默认值：AI 从资料判断不出该属性时直接采用，并在写入记录里标成「默认补齐」。</p>
         </div>
       </template>
 
@@ -335,7 +415,11 @@ watch(originCountries, () => { alignOrigin(); });
 .path{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}
 .price-body{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:12px}
 .formula{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}
-.attr-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.attr-list{display:flex;flex-direction:column;gap:2px}
+.attr-row{display:flex;align-items:center;gap:10px;min-height:28px}
+.attr-row .el-checkbox{flex:0 0 auto;margin-right:0}
+.attr-default{width:230px;margin-left:auto}
+.attr-actions{display:flex;align-items:center;gap:4px}
 .required{color:var(--el-color-danger);margin-left:2px}
 .attr-count{color:var(--el-text-color-placeholder);font-size:11px;margin-left:6px}
 .hint{font-size:12px;color:var(--el-text-color-secondary)}

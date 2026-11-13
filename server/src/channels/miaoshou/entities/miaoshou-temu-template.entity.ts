@@ -53,6 +53,14 @@ export class MiaoshouTemuTemplate {
   @Column({ type: 'json', nullable: true })
   selectedPids: number[] | null;
 
+  /**
+   * 属性的默认取值：`[{ pid, vid }]`。
+   * AI 没给这些属性时由服务端按这里补齐，并记进 defaultedFields，
+   * 既不让写入卡在必填项上，也不假装是模型推断出来的。
+   */
+  @Column({ type: 'json', nullable: true })
+  attributeDefaults: Array<{ pid: number; vid: number }> | null;
+
   /** 当前生效模板，同一时刻只有一条为 true */
   @Column({ type: 'boolean', default: false })
   isActive: boolean;

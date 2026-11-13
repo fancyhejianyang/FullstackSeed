@@ -45,7 +45,18 @@ export class MiaoshouController {
   originOptions() { return this.service.originOptionList(); }
 
   @Post('ai/transform') @RequirePermissions('Sourcing.aiGenerate') @ApiOperation({ summary: '用项目 AI 配置将货源资料转换为 Temu 全托格式' })
-  transform(@Body() body: { aiConfigId: number; shopId?: number; sourceData: Record<string, unknown>; imageUrls?: string[] }) {
+  transform(@Body() body: {
+    aiConfigId: number;
+    shopId?: number;
+    sourceData: Record<string, unknown>;
+    imageUrls?: string[];
+    categoryId?: string;
+    titleRule?: string;
+    originCountry?: string;
+    originProvince?: string;
+    attributeDefaults?: Array<{ pid: number; vid: number }>;
+    selectedPids?: number[];
+  }) {
     return this.service.transformToTemu(body);
   }
   @Post('ai/process-image-url') @RequirePermissions('Sourcing.aiGenerate') @ApiOperation({ summary: '将采集商品图送入项目图生图任务' })

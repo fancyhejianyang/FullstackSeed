@@ -25,6 +25,7 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
+    attributeDefaults: [],
     updatedAt: Date.now(),
   },
   {
@@ -42,6 +43,7 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
+    attributeDefaults: [],
     updatedAt: Date.now(),
   },
 ];
@@ -62,6 +64,7 @@ export function createTemplate(name = '新模板'): TemuTemplate {
     packageNote: '',
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
+    attributeDefaults: [],
     updatedAt: Date.now(),
   };
 }
@@ -104,6 +107,9 @@ function normalizeList(list: unknown): TemuTemplate[] {
     ...(row as unknown as Partial<TemuTemplate>),
     pricing: { ...DEFAULT_PRICING, ...((row.pricing as Partial<TemuTemplate['pricing']>) ?? {}) },
     selectedPids: Array.isArray(row.selectedPids) ? (row.selectedPids as number[]) : [],
+    attributeDefaults: Array.isArray(row.attributeDefaults)
+      ? (row.attributeDefaults as Array<{ pid: number; vid: number }>).filter((item) => Number(item?.pid) > 0 && Number(item?.vid) > 0)
+      : [],
   }));
 }
 
