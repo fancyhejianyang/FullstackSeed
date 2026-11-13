@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MiaoshouTemuTemplate } from './entities/miaoshou-temu-template.entity';
+import { BUILTIN_IMAGE_TEMPLATES } from './miaoshou-temu-builtin-templates';
 
 const DEFAULT_PRICING = {
   mode: 'formula',
@@ -17,7 +18,7 @@ const DEFAULT_PRICING = {
 /** 默认包装尺寸重量（cm / g）。全 0 = 不兜底，保持"资料缺失就留缺项"的旧行为。 */
 const DEFAULT_PACKAGE = { length: 0, width: 0, height: 0, weight: 0 };
 
-/** 两个真实妙手 Temu 类目（12140 雕像摆件、1014 笔筒），空表时自动种入。 */
+/** 两个真实妙手 Temu 类目（12140 雕像摆件、1014 笔筒）+ 内置类目生图模板，空表时自动种入。 */
 const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
   {
     id: 'seed-statue',
@@ -59,6 +60,7 @@ const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
       { ratio: '1:1', prompt: '办公桌面场景图，放几支笔体现用途，不出现其他品牌' },
     ],
   },
+  ...BUILTIN_IMAGE_TEMPLATES,
 ];
 
 export interface TemuTemplateInput {
