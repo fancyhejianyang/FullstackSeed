@@ -1,5 +1,15 @@
 # CHANGELOG
 
+### 2026-11-13 万相首帧字段按版本分流
+
+DashScope 视频协议里首帧素材的字段名随万相版本变：wan2.7 起是 `input.media`
+数组（用 `type` 标 first_frame / last_frame / driving_audio），wan2.6 及更早只认
+`input.img_url` 字符串。此前统一发 `media`，导致 wan2.6 / 2.5 / 2.2 / 2.1 的
+图生视频会被判成「缺少输入图片」。
+
+现在按模型版本选字段：wan2.7+ 与非万相模型走 `media`，wan2.6 及更早走 `img_url`；
+参考生视频（多素材）仍只走 `media`。实测三种版本的请求体字段均正确。
+
 ### 2026-11-13 修复大模型识图选错模型
 
 `resolveVisionTarget` 原本把调用方传入的模型原样用于图片识别。内容创作配置为了
