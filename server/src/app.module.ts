@@ -15,6 +15,7 @@ import { RolesModule } from './roles/roles.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { MenusModule } from './menus/menus.module';
 import { ModuleModelsModule } from './module-models/module-models.module';
+import { ChannelsModule } from './channels/channels.module';
 import { LogRecordsModule } from './log-records/log-records.module';
 import { DataImportModule } from './data-import/data-import.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -82,6 +83,8 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
         CHROMA_TENANT: Joi.string().allow('').default('default_tenant'),
         CHROMA_DATABASE: Joi.string().allow('').default('default_database'),
         CHROMA_TOKEN: Joi.string().allow('').default(''),
+        MIAOSHOU_APP_KEY: Joi.string().allow('').default(''),
+        MIAOSHOU_APP_SECRET: Joi.string().allow('').default(''),
         ADMIN_PASSWORD: Joi.when('NODE_ENV', {
           is: 'production',
           then: Joi.string().min(8).required(),
@@ -166,6 +169,7 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
     KnowledgeBasesModule,
     DemoModule,
     ContentArticlesModule,
+    ChannelsModule,
   ],
   controllers: [AppController],
   providers: [

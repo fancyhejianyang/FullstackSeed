@@ -1,0 +1,147 @@
+import { activateMiaoshouTemplate, listMiaoshouTemplates, saveMiaoshouTemplates } from '@/api/sourcing';
+import { DEFAULT_PRICING } from './pricing';
+import type { TemuTemplate } from './types';
+
+const TEMPLATE_KEY = 'miaoshou.temu.templates.v1';
+const ACTIVE_KEY = 'miaoshou.temu.activeTemplate.v1';
+
+/** 预置两个真实妙手 Temu 类目，取自妙手类目树检索（12140 雕像摆件、1014 笔筒）。 */
+const SEED_TEMPLATES: TemuTemplate[] = [
+  {
+    id: 'seed-statue',
+    name: '雕像摆件',
+    categoryId: '12140',
+    categoryName: '雕像摆件',
+    categoryPath: '家居、厨房用品 > 家居装饰 > 家居装饰品 > 雕像摆件',
+    unit: 15,
+    imageRatio: '1:1',
+    originCountry: '中国大陆',
+    originProvince: '广东省',
+    titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
+    imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
+    packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    pricing: { ...DEFAULT_PRICING },
+    selectedPids: [],
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'seed-pen-holder',
+    name: '笔筒',
+    categoryId: '1014',
+    categoryName: '笔筒',
+    categoryPath: '办公用品 > 日常办公用品 > 办公桌面用品 > 桌面用品整理组合 > 笔筒',
+    unit: 15,
+    imageRatio: '1:1',
+    originCountry: '中国大陆',
+    originProvince: '广东省',
+    titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
+    imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
+    packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    pricing: { ...DEFAULT_PRICING },
+    selectedPids: [],
+    updatedAt: Date.now(),
+  },
+];
+
+export function createTemplate(name = '新模板'): TemuTemplate {
+  return {
+    id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    categoryId: '',
+    categoryName: '',
+    categoryPath: '',
+    unit: 15,
+    imageRatio: '1:1',
+    originCountry: '中国大陆',
+    originProvince: '广东省',
+    titleRule: '',
+    imagePrompt: '',
+    packageNote: '',
+    pricing: { ...DEFAULT_PRICING },
+    selectedPids: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function seeds(): TemuTemplate[] {
+  return SEED_TEMPLATES.map((item) => ({ ...item, pricing: { ...item.pricing } }));
+}
+
+/**
+ * 模板以服务端为权威，localStorage 只当离线缓存：
+ * 打开页面先用缓存秒出界面，随后用接口结果覆盖，后端挂了也不至于空白。
+ */
+export function readCachedTemplates(): TemuTemplate[] {
+  try {
+    const raw = localStorage.getItem(TEMPLATE_KEY);
+    if (!raw) return seeds();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.length) return seeds();
+    return parsed as TemuTemplate[];
+  } catch {
+    return seeds();
+  }
+}
+
+export function readCachedActiveId(): string {
+  try { return localStorage.getItem(ACTIVE_KEY) ?? ''; } catch { return ''; }
+}
+
+export function cacheTemplates(templates: TemuTemplate[], activeId?: string) {
+  try {
+    localStorage.setItem(TEMPLATE_KEY, JSON.stringify(templates));
+    if (activeId !== undefined) localStorage.setItem(ACTIVE_KEY, activeId);
+  } catch { /* 隐私模式写不进去就算了，不影响主流程 */ }
+}
+
+function normalizeList(list: unknown): TemuTemplate[] {
+  if (!Array.isArray(list) || !list.length) return seeds();
+  return (list as Array<Record<string, unknown>>).map((row) => ({
+    ...createTemplate(String(row.name ?? '模板')),
+    ...(row as unknown as Partial<TemuTemplate>),
+    pricing: { ...DEFAULT_PRICING, ...((row.pricing as Partial<TemuTemplate['pricing']>) ?? {}) },
+    selectedPids: Array.isArray(row.selectedPids) ? (row.selectedPids as number[]) : [],
+  }));
+}
+
+export async function fetchTemplates(): Promise<{ templates: TemuTemplate[]; activeId: string }> {
+  const response = await listMiaoshouTemplates();
+  const payload = (response as unknown as { data?: { list?: unknown; activeId?: string }; list?: unknown }) ?? {};
+  const body = payload.data ?? payload;
+  const templates = normalizeList((body as { list?: unknown }).list);
+  const activeId = String((body as { activeId?: string }).activeId ?? '') || templates[0]?.id || '';
+  cacheTemplates(templates, activeId);
+  return { templates, activeId };
+}
+
+/** 整表保存：模板增删改都走这里，失败时保留本地缓存并抛出，让界面提示。 */
+export async function pushTemplates(templates: TemuTemplate[], activeId: string): Promise<void> {
+  cacheTemplates(templates, activeId);
+  await saveMiaoshouTemplates({ templates: templates as unknown as Array<Record<string, unknown>>, activeId });
+}
+
+export async function activateTemplate(id: string): Promise<void> {
+  localStorage.setItem(ACTIVE_KEY, id);
+  await activateMiaoshouTemplate(id);
+}
+
+export interface WorkbenchSettings {
+  aiConfigId?: number;
+  imageAiConfigId?: number;
+  shopId?: number;
+}
+
+const SETTINGS_KEY = 'miaoshou.temu.settings.v1';
+
+export function loadSettings(): WorkbenchSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? (JSON.parse(raw) as WorkbenchSettings) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveSettings(settings: WorkbenchSettings) {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}

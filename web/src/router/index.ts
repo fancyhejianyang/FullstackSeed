@@ -306,6 +306,36 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "SKU 库", permission: "ProductSku.read" },
       },
       {
+        path: "sourcing",
+        name: "sourcing",
+        component: () => import("@/views/sourcing/BrowserPool.vue"),
+        meta: { title: "1688 选品", permission: "Sourcing.read" },
+      },
+      {
+        path: "sourcing/api-search",
+        name: "sourcing-api-search",
+        component: () => import("@/views/sourcing/Index.vue"),
+        meta: { title: "1688 API 搜索", permission: "Sourcing.read" },
+      },
+      {
+        path: "sourcing/temu-drafts",
+        name: "sourcing-temu-drafts",
+        component: () => import("@/views/sourcing/TemuDrafts.vue"),
+        meta: { title: "Temu 刊登草稿", permission: "Sourcing.read" },
+      },
+      {
+        path: "sourcing/miaoshou-temu-full",
+        name: "sourcing-miaoshou-temu-full",
+        component: () => import("@/views/sourcing/MiaoshouTemuFull.vue"),
+        meta: { title: "妙手 Temu 全托", permission: "Sourcing.read" },
+      },
+      {
+        path: "shops",
+        name: "channel-shops",
+        component: () => import("@/views/shop/Index.vue"),
+        meta: { title: "渠道店铺", permission: "Shop.read" },
+      },
+      {
         path: "chat-management/apps",
         name: "chat-management-apps",
         component: () => import("@/views/external-app/Index.vue"),

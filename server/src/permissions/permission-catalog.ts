@@ -222,6 +222,18 @@ export const PERMISSION_MODULES: PermissionModuleDefinition[] = [
     actions: ['read', 'create', 'update', 'delete'],
   },
   {
+    code: 'Shop',
+    name: '渠道店铺',
+    actions: ['read', 'create', 'update', 'delete'],
+  },
+  {
+    code: 'Sourcing',
+    name: '1688 货源选品',
+    // 搜索和图搜都归为读操作：action 目录是固定白名单（read/create/update/delete…），
+    // 不新增 search 动作，避免动到权限体系的最小粒度约定
+    actions: ['read', 'create', 'update', 'aiGenerate'],
+  },
+  {
     code: 'StorageConfig',
     name: 'OSS / CDN',
     actions: ['read', 'update'],

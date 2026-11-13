@@ -23,5 +23,6 @@ import { MaterialGenerationTasksController } from './material-generation-tasks.c
   ],
   controllers: [AiMaterialsController, MaterialGenerationTasksController],
   providers: [AiMaterialsService],
+  exports: [AiMaterialsService],
 })
 export class AiMaterialsModule {}

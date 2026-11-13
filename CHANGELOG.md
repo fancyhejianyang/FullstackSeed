@@ -1,5 +1,53 @@
 # CHANGELOG
 
+### 2026-11-13 妙手 Temu 全托：模板上云 + 写入发布闭环
+
+- AI 模板从浏览器 localStorage 迁到后端表 `miaoshou_temu_template`：新增模板实体与服务（列表 / 批量保存并清理孤儿 / 启用 / 删除，空表自动种入两条示例模板），前端改为「先渲染缓存、再拉接口覆盖、改动 600ms 防抖回写、接口失败降级 localStorage」，换浏览器或换机器后模板仍在。
+- 全托商品工作台拆成模块：采集箱列表（复选框 + 批量选中）、三类图片分组（采集图 / 生成图 / 详情图，带图分组优先）、官方属性下拉（按 `showCondition` 只展示可见项）、SKU 表格（必填价格人工补全）、缺失项卡片、底部写入栏（仅写入 / 写入并发布）。
+- 新增写入台账与发布状态：每条写入记录保存 `status / publishStatus / publishMessage / detailId / shopId / payload`，记录面板支持按状态筛选、查看失败原因并单独重试发布。
+- 发布改为异步轮询：新增 `publish-wait` 接口，内部按 `publish-records` 反复查询直到拿到终态，避免把「已受理」当成「已成功」。
+- 完善写入契约：商品属性回传完整规则对象（`values / name / templatePid / refPid`）；产地国家统一折成 `CN`；`isBasePlate`、`outerPackageShape`、`outerPackageType`、`outerPackageImgUrls`、`goodsLayerDecorationReqs` 缺省补齐并记入 `defaultedFields`；条件必填按 `parentRefPid / parentVids` 判断可见性，「是否带电池=否」等场景不再误拦。
+- 新增 `categories/search` 类目检索接口：类目树 45,797 节点裁剪后缓存 10 分钟，中文 n-gram 与英文层级下钻匹配。
+- 修复：列表行 key 撞车（同一公共箱 ID 多店铺）、选品后默认停在空分组导致白屏、价格在无采集价时仍套公式、公共箱 ID 与全托箱 `collectBoxDetailId` 混用导致发布报「没有需要发布的数据」。
+- 已知阻塞：`productOriginProvince` 取值仍未通过校验，需在妙手网页端抓一次真实提交值后补齐。
+- 修改文件：`server/src/channels/miaoshou/**`（新增 `entities/miaoshou-temu-template.entity.ts`、`miaoshou-temu-template.service.ts`）、`server/src/channels/channels.module.ts`、`web/src/api/sourcing.ts`、`web/src/views/sourcing/MiaoshouTemuFull.vue`、`web/src/views/sourcing/miaoshou/**`、本文件。
+
+### 2026-11-12 妙手 Temu 全托商品工作台
+
+- 新增妙手开放平台 HMAC 签名客户端与 Temu 全托商品工作台：读取公共采集箱与商品详情，调用项目自有 AI 配置识图、匹配妙手官方类目树及属性规则，生成全托写入数据；写入前拦截必填缺项，并要求人工补全 SKU 价格。
+- 图片建品可上传本地商品图；商品图处理复用项目现有 AI 素材图生图任务，结果再传入妙手图床。妙手密钥只由后端环境变量读取。
+- 增加妙手全托相关接口、菜单与 `Sourcing.aiGenerate` 权限。验证：Nest 构建、前端类型检查和 Vite 构建通过；本地后端和 Vite 开发服务均已启动，外部妙手 API 未执行写入验证。
+- 修改文件：`server/src/channels/miaoshou/**`、`server/src/channels/channels.module.ts`、`server/src/app.module.ts`、`server/src/menus/menus.service.ts`、`server/src/permissions/permission-catalog.ts`、`server/.env.example`、`web/src/api/sourcing.ts`、`web/src/router/index.ts`、`web/src/views/sourcing/MiaoshouTemuFull.vue`、本文件。
+
+
+### 2026-11-11 1688 货源转 Temu 刊登草稿第一版
+
+- 1688 采集记录可选择已启用的 Temu 店铺生成刊登草稿，按货源记录与目标店铺去重；草稿独立保存来源快照与目标刊登字段。
+- 新增 Temu 刊登草稿列表/编辑，支持标题、描述、类目 ID、图片、商品属性、SKU 编码、参考成本、售价和库存；提供提交人工审核与审核通过状态，必填校验阻止不完整草稿进入审核。
+- 新增渠道店铺管理页，可录入 Temu 站点与凭据、编辑、启停和测试连接；App Secret / Access Token 仍由后端加密保存，接口不回传明文。
+- 新增草稿实体、接口与迁移 `1794470400000-CreateTemuListingDrafts`。
+- 验证：后端实体列检查及 Nest 构建、前端 `vue-tsc` 与 Vite 构建通过；迁移表在本地 MySQL 创建；`/shops` 与 `/sourcing/temu-drafts` 返回 200；后端日志确认草稿 API 已注册。
+- 当前未接 Temu 商品类目/属性/图片上传与商品 V3 发布接口，草稿审核通过只表示系统内人工审核完成，不代表已提交平台；当前 1688/Temu 本地 mock 模式也不会读写真实店铺。
+- 修改文件：`server/src/channels/temu/**`、`server/src/channels/channels.module.ts`、`server/src/migrations/1794470400000-CreateTemuListingDrafts.ts`、`server/src/menus/menus.service.ts`、`web/src/api/channelShop.ts`、`web/src/api/sourcing.ts`、`web/src/router/index.ts`、`web/src/views/shop/**`、`web/src/views/sourcing/**`、本文件。
+
+### 2026-11-11 1688 采集记录列表入口
+
+- 在 `/sourcing` 顶部新增「采集记录」按钮，按采集时间倒序分页查看独立保存的商品，展示缩略图、标题、商品 ID、批发价、起订量、采集来源及时间，并可打开商品详情页。
+- 空列表时提示先搜索商品并点击「采集当前结果」；查询接口为 `GET /channels/1688/collections/products?page=1&pageSize=20`。
+- 验证：前后端 Docker 镜像构建成功并重启；`http://localhost/sourcing` 返回 200，浏览器页面实测显示「采集记录」按钮，后端启动日志确认列表接口已注册。
+- 修改文件：`web/src/views/sourcing/Index.vue`、本文件。未变更数据库结构。
+
+### 2026-11-10 1688 选品页面（前端）
+
+- 新增选品页 `/sourcing`：关键词搜索、11 个站点市场、5 种排序、6 个筛选条件与批发价区间；左侧类目树按 `categoryId` 逐层懒加载；结果以商品卡片墙呈现，支持加载更多与选中类目/图搜/店铺三种来源的回退标签。
+- 图搜提供「图片地址」与「本地图片」两种入口：本地图片经 `FileReader` 转 base64 后调上传接口换 `imageId` 再搜索，拿不到有效 `imageId` 时提示改用图片地址；不做本地存储中转。
+- 商品详情以抽屉展示批发价/代发价/促销价、月销、复购率、起订量、卖家与服务分、供应商、SKU 表和长描述，并提供打开 1688 商品页与按 `sellerOpenId` 查看该店铺商品。
+- 后端 mock 的 `product.image.upload` 改为返回有效 `imageId`（真实失败时平台仍返回 `0`），使「上传 → 图搜」链路在无凭据时也能完整走通；搜索/排序/筛选条件变化仅在已有结果时自动重查，避免空关键词反复报错。
+- 新增侧边菜单「1688 选品」（`/sourcing`，权限码 `Sourcing.read`，可分配给角色）与对应路由；页面文案仅保留字段标签、状态和操作提示，不写实现说明。
+- 新增文件（4）：`web/src/api/sourcing.ts`、`web/src/views/sourcing/Index.vue`、`web/src/views/sourcing/ImageSearchDialog.vue`、`web/src/views/sourcing/DetailDrawer.vue`。
+- 修改文件（4）：`web/src/router/index.ts`、`server/src/menus/menus.service.ts`、`server/src/channels/alibaba1688/ali1688-client.service.ts`、本文件。删除文件：无。
+- 验证：前端 `vue-tsc --noEmit -p tsconfig.app.json` 与 `npm run build` 通过；后端生产源码类型检查无新增错误（既有测试文件错误未改动）；`src/channels/alibaba1688` 与 `src/menus` 定向单测 30 项通过；重建 web/server 镜像后实测搜索、类目、图搜、图片上传、详情、店铺搜索接口均返回预期结构，`/menus/mine` 已下发新菜单。当前为 `ALI1688_MOCK=true` 的本地假数据，未连接真实 1688 网关；未做浏览器人工视觉验收。
+
 ### 2026-10-29 统一表单校验与公共组件交互契约
 
 - 按组件审查顺序完善 Form、Table、金额与组合输入、单/多选、Dialog、日期选择和动态字段类型；按用户要求不修改 Button、AiWorkflowEditor。仅涉及管理后台，后端接口、字段和数据库保持不变。
@@ -6530,3 +6578,12 @@
 - 修改：`web/src/api/auth.ts`（request 引用改为 `@/utils/request`）、`AGENTS.md`（目录导航、前端 CRUD 规则、快照）
 - 删除：`web/src/api/request.ts`（迁移至 `utils/`）
 - 说明：新增 `components/` 存放二次封装组件、`utils/` 存放纯函数/转换方法，并将 Axios 封装 `request.ts` 迁至 `utils/`。仅前端结构调整，已 GetDiagnostics 静态检查无错误（按规则非新功能不启动服务）。
+# 2026-11-10 1688 人工与定时采集基础
+
+- 新增独立的 1688 采集商品表与关键词定时规则表，采集记录按 offerId 唯一键更新，不写入通用商品目录。
+- 在现有 1688 搜索页增加“采集当前结果”，复用已展示的搜索/图搜/店铺结果提交到独立记录。
+- 新增采集记录查询、定时规则列表/创建/启停 API；服务启动后轮询到期规则并调用现有关键词搜索，保存状态和失败原因。
+- 增加定时规则和执行记录页面；运行记录独立保存，展示人工/定时来源、状态、采集数量及错误摘要。
+- 定时规则最低间隔 15 分钟；图片/店铺结果支持人工保存，计划任务当前以关键词搜索为范围。
+- 验证受 Windows CET 系统启动错误影响，尚未能运行后端 build；本轮需在支持的环境继续类型检查和功能验收。
+

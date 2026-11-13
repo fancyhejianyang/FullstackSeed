@@ -1,0 +1,92 @@
+/** 价格模式：不设置 / 固定价 / 区间价 / 公式价。 */
+export type PricingMode = 'none' | 'fixed' | 'range' | 'formula';
+
+export interface PricingRule {
+  mode: PricingMode;
+  fixedPrice: number;
+  minPrice: number;
+  maxPrice: number;
+  /** 公式价：利润（元） */
+  profit: number;
+  /** 公式价：头程（元） */
+  headFee: number;
+  /** 公式价：汇率（元） */
+  exchangeRate: number;
+  /** 公式价：系数 */
+  coefficient: number;
+}
+
+export interface TemuTemplate {
+  id: string;
+  name: string;
+  categoryId: string;
+  categoryName: string;
+  categoryPath: string;
+  /** 类目单位，写入时一并带出 */
+  unit: number;
+  /** 类目生图比例，例如 1:1、3:4 */
+  imageRatio: string;
+  originCountry: string;
+  originProvince: string;
+  /** 标题提示词模板 */
+  titleRule: string;
+  /** 类目生图模板 */
+  imagePrompt: string;
+  /** 包装模板备注 */
+  packageNote: string;
+  pricing: PricingRule;
+  /** 已勾选的官方属性 pid，用于在商品里优先展示 */
+  selectedPids: number[];
+  updatedAt: number;
+}
+
+/** SKU 行直接映射妙手 siteCollectItemInfo.skuMap，字段保持宽松类型便于表格内联编辑。 */
+export interface SkuRow {
+  key: string;
+  itemNum?: any;
+  imgUrl?: any;
+  price?: any;
+  length?: any;
+  width?: any;
+  height?: any;
+  weight?: any;
+  netWeight?: any;
+}
+
+export interface OfficialAttributeRule {
+  pid: number;
+  name: string;
+  required: boolean;
+  valueType: string;
+  chooseMaxNum?: number;
+  values: Array<{ vid: number; name: string }>;
+}
+
+export interface CategoryRulePayload {
+  productAttributeRules: OfficialAttributeRule[];
+  saleAttributeRules: Array<{ name: string; parentSpecId: number; required?: boolean }>;
+}
+
+export type WriteStatus = 'success' | 'failed';
+
+/** 写入后是否已经搬到店铺后台：none=只写入未发布，published=已发布成功，failed=发布失败待重试。 */
+export type PublishStatus = 'none' | 'published' | 'failed';
+
+export interface WriteRecord {
+  id: string;
+  title: string;
+  cover?: string;
+  at: number;
+  status: WriteStatus;
+  target: string;
+  cid?: string;
+  generatedImages: number;
+  collectedImages: number;
+  message?: string;
+  /** 全托采集箱明细 ID，发布时用（对应 collectBoxDetailId） */
+  detailId?: number | null;
+  shopId?: number;
+  publishStatus?: PublishStatus;
+  publishMessage?: string;
+  payload?: Record<string, unknown>;
+}
