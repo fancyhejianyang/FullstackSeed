@@ -1,5 +1,20 @@
 # CHANGELOG
 
+### 2026-11-13 妙手 Temu 全托：商品处理台、以图建品、模板分组与自动化设置
+
+把「单商品编辑」升级成可批量作业的工作台，补齐参考产品里缺的四块界面。
+
+- **商品处理台（新）**：采集箱改成表格视图——商品 / 图片 / 处理状态 / 更新时间 / 操作；顶部工具栏支持名称与 ID 搜索、来源切换、更多筛选（状态 + 有无题图）、检查新采集；四张状态卡（本页商品 / 待补齐 / 可写入 / 处理失败）可直接点击筛选。
+- **批量处理队列**：勾选后一次排队，前端串行调度（并发数可配，默认 2），逐条「取详情 → AI 转换 → 校验缺项」，状态在 `未处理 / 排队中 / AI 生成中 / SKU 已生成 / 待补齐 / 处理失败 / 已写入` 之间流转，带进度条与单条取消；处理中的任务顶部有「还有 N 个在跑，新任务会排队」提示。
+- **批量补图 / 批量写入**：补图按「题图数」算缺口（settings.imageCount），走图生图任务并轮询结果；写入只接收可写入的行，缺项的让人先去补，不硬塞；写入结果落进台账并更新行状态。
+- **以图建品（新）**：拖拽或点选多图上传（一次最多 100 个商品、单个商品最多 8 张、JPG/PNG/WEBP），可设置生成方式、类目（AI 识别 / 手动搜索绑定）、标题与生图提示词来源、套数、每套张数、加价、商品补充说明、SKU 来源；逐个生成后可就地预览、写入采集箱。
+- **智能模板扩充**：顶部按模板类型分栏（常用 Temu 类目 / 常用 TK 类目 / 类目生图模板 / 标题提示词模板 / 包装模板 / 说明书模板）；左侧按分组（通用模板 / 饰品配件 / 玩具礼品 / 服饰箱包 / 自定义模板）切换，可在分组内新建；右侧「绑定常用类目」改成卡片网格，可搜索添加、点卡片切主类目、删除；新增「轮播图提示词」按第 1 张、第 2 张…配置比例与要求；新增说明书模板字段。老模板只有主类目、没有卡片列表时，打开会按主类目自动补一张卡片。
+- **上架与自动化设置（新）**：右侧抽屉配置发布目标（平台 / 模式 / 店铺 + 写入位置）、生成设置（题图数、SKU 图）、自动化（标题字符区间、官方类目属性、采集价格、自动生成图片、并发数），保存进本机设置并随任务下发。
+- **快速预览增强**：标题栏显示「第 N 个商品 · 共 M 个」，底部可切换上一个/下一个商品；缺项标签中文化；不可写入时确认按钮置灰并说明原因。
+- 后端 `ai/transform` 新增 `titleLength` 与 `imagePrompt` 入参，作为模板备注拼进指令；模板表新增 `groupName / boundCategories / carouselPrompts / manualNote` 四列（`synchronize` 自动建列）。
+- 修改文件：`server/src/channels/miaoshou/{entities/miaoshou-temu-template.entity.ts,miaoshou-temu-template.service.ts,miaoshou-temu-full.service.ts,miaoshou.controller.ts}`、`web/src/views/sourcing/miaoshou/{ProductTable.vue,ImageBuild.vue,AutomationDrawer.vue,AiTemplatePanel.vue,PreviewDialog.vue,ProductWorkbench.vue,taskStore.ts,labels.ts,types.ts,templateStore.ts}`、`web/src/views/sourcing/MiaoshouTemuFull.vue`、本文件。
+
+
 ### 2026-11-13 妙手 Temu 全托：模板属性默认值 + 必填项闭环
 
 - 修掉一处「假功能」：模板里勾选的属性（`selectedPids`）此前只在前端统计个数，**从未传给后端**。现在勾选项与属性默认值一起进转换任务，模型按勾选取值优先输出。

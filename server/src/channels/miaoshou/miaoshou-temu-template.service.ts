@@ -29,6 +29,12 @@ const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
     titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
     imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    groupName: '通用模板',
+    boundCategories: [{ cid: '12140', name: '雕像摆件', path: '家居、厨房用品 > 家居装饰 > 家居装饰品 > 雕像摆件' }],
+    carouselPrompts: [
+      { ratio: '1:1', prompt: '白底或浅灰底的商品正面图，完整展示外形，光线均匀无投影' },
+      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
+    ],
   },
   {
     id: 'seed-pen-holder',
@@ -43,6 +49,12 @@ const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
     titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
     imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    groupName: '通用模板',
+    boundCategories: [{ cid: '1014', name: '笔筒', path: '办公用品 > 日常办公用品 > 办公桌面用品 > 桌面用品整理组合 > 笔筒' }],
+    carouselPrompts: [
+      { ratio: '1:1', prompt: '白底商品图，正面 45 度角，展示容量与分隔结构' },
+      { ratio: '1:1', prompt: '办公桌面场景图，放几支笔体现用途，不出现其他品牌' },
+    ],
   },
 ];
 
@@ -59,6 +71,10 @@ export interface TemuTemplateInput {
   titleRule?: string;
   imagePrompt?: string;
   packageNote?: string;
+  manualNote?: string;
+  groupName?: string;
+  boundCategories?: Array<{ cid: string; name: string; path?: string }> | null;
+  carouselPrompts?: Array<{ ratio: string; prompt: string }> | null;
   pricing?: Record<string, unknown> | null;
   selectedPids?: number[] | null;
   attributeDefaults?: Array<{ pid: number; vid: number }> | null;
@@ -155,6 +171,20 @@ export class MiaoshouTemuTemplateService {
       titleRule: input.titleRule ?? '',
       imagePrompt: input.imagePrompt ?? '',
       packageNote: input.packageNote ?? '',
+      manualNote: input.manualNote ?? '',
+      groupName: String(input.groupName ?? '通用模板').slice(0, 40) || '通用模板',
+      boundCategories: Array.isArray(input.boundCategories)
+        ? input.boundCategories
+          .map((item) => ({ cid: String(item?.cid ?? ''), name: String(item?.name ?? ''), path: String(item?.path ?? '') }))
+          .filter((item) => item.cid)
+          .slice(0, 40)
+        : [],
+      carouselPrompts: Array.isArray(input.carouselPrompts)
+        ? input.carouselPrompts
+          .map((item) => ({ ratio: String(item?.ratio ?? '1:1'), prompt: String(item?.prompt ?? '') }))
+          .filter((item) => item.prompt)
+          .slice(0, 20)
+        : [],
       pricing: input.pricing && typeof input.pricing === 'object' ? input.pricing : { ...DEFAULT_PRICING },
       selectedPids: Array.isArray(input.selectedPids) ? input.selectedPids.map(Number).filter((pid) => Number.isFinite(pid) && pid > 0) : [],
       attributeDefaults: Array.isArray(input.attributeDefaults)
@@ -182,6 +212,10 @@ export class MiaoshouTemuTemplateService {
       titleRule: row.titleRule ?? '',
       imagePrompt: row.imagePrompt ?? '',
       packageNote: row.packageNote ?? '',
+      manualNote: row.manualNote ?? '',
+      groupName: row.groupName || '通用模板',
+      boundCategories: Array.isArray(row.boundCategories) ? row.boundCategories : [],
+      carouselPrompts: Array.isArray(row.carouselPrompts) ? row.carouselPrompts : [],
       pricing: { ...DEFAULT_PRICING, ...(row.pricing ?? {}) },
       selectedPids: row.selectedPids ?? [],
       attributeDefaults: Array.isArray(row.attributeDefaults) ? row.attributeDefaults : [],

@@ -10,11 +10,23 @@ const props = defineProps<{ templates: TemuTemplate[]; activeId: string }>();
 const emit = defineEmits<{
   (event: 'update:activeId', value: string): void;
   (event: 'change'): void;
-  (event: 'create'): void;
+  (event: 'create', group?: string): void;
   (event: 'remove', id: string): void;
 }>();
 
-const tab = ref<'category' | 'image' | 'title' | 'package'>('category');
+/** 顶部模板类型：与参考产品一致，一条模板对不同环节给不同提示词。 */
+const KINDS = [
+  { key: 'category', label: '常用 Temu 类目' },
+  { key: 'tk', label: '常用 TK 类目' },
+  { key: 'image', label: '类目生图模板' },
+  { key: 'title', label: '标题提示词模板' },
+  { key: 'package', label: '包装模板' },
+  { key: 'manual', label: '说明书模板' },
+] as const;
+type KindKey = typeof KINDS[number]['key'];
+
+const tab = ref<KindKey>('category');
+const groupFilter = ref('全部');
 const keyword = ref('');
 const searching = ref(false);
 const results = ref<Array<{ cid: string; name: string; path: string }>>([]);
@@ -30,11 +42,28 @@ const selectedRequired = computed(() => {
 });
 const samplePrice = computed(() => (active.value ? computePrice(118.02, active.value.pricing) : 0));
 
-/** 产地字典：省份在妙手侧存的是地区 ID（如广东省 = 43000000000006），不能手填。 */
+const groups = computed(() => {
+  const base = ['通用模板', '饰品配件', '玩具礼品', '服饰箱包', '自定义模板'];
+  const used = props.templates.map((item) => item.groupName).filter(Boolean);
+  return ['全部', ...new Set([...base, ...used])];
+});
+const visibleTemplates = computed(() => (groupFilter.value === '全部'
+  ? props.templates
+  : props.templates.filter((item) => item.groupName === groupFilter.value)));
+const groupCount = computed(() => {
+  const map = new Map<string, number>();
+  for (const item of props.templates) map.set(item.groupName || '通用模板', (map.get(item.groupName || '通用模板') ?? 0) + 1);
+  return map;
+});
+
+/** 产地字典：省份存妙手地区 ID（广东省 = 43000000000006），不能手填。 */
 const originCountries = ref<MiaoshouOriginCountry[]>([]);
 const originLoading = ref(false);
 const selectedCountry = computed(() => originCountries.value.find((item) => item.code === active.value?.originCountry) ?? null);
 const provinceOptions = computed(() => selectedCountry.value?.provinces ?? []);
+
+/** 已绑定的常用类目：卡片网格，点卡片切换主类目。 */
+const boundCards = computed(() => active.value?.boundCategories ?? []);
 
 async function loadOriginOptions() {
   if (originLoading.value) return;
@@ -48,7 +77,7 @@ async function loadOriginOptions() {
   }
 }
 
-/** 老模板里存的是"广东省"这类中文名，字典到了之后换成对应 ID，避免下拉显示空白。 */
+/** 老模板里存的是"广东省"，字典到了之后换成 ID，避免下拉空白。 */
 function alignOrigin() {
   const current = active.value;
   if (!current || !originCountries.value.length) return;
@@ -61,14 +90,29 @@ function alignOrigin() {
   if (hit) current.originProvince = hit.code;
 }
 
+/** 旧模板只存了主类目，没有卡片列表；打开时补一张，避免"明明绑了类目却显示空"。 */
+function alignCategories() {
+  const current = active.value;
+  if (!current || current.boundCategories.length || !current.categoryId) return;
+  current.boundCategories = [{ cid: current.categoryId, name: current.categoryName || current.categoryId, path: current.categoryPath }];
+  emit('change');
+}
+
 onMounted(async () => {
   await loadOriginOptions();
   alignOrigin();
+  alignCategories();
 });
 
 function touch() {
   if (active.value) active.value.updatedAt = Date.now();
   emit('change');
+}
+
+function errorText(error: unknown, fallback: string) {
+  const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
+  if (typeof message === 'string' && message) return message;
+  return error instanceof Error ? error.message : fallback;
 }
 
 async function search() {
@@ -86,14 +130,11 @@ async function search() {
   }
 }
 
-function errorText(error: unknown, fallback: string) {
-  const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
-  if (typeof message === 'string' && message) return message;
-  return error instanceof Error ? error.message : fallback;
-}
-
+/** 绑定类目：既设成主类目，也记进常用类目卡片，之后换商品可直接点选。 */
 function bindCategory(item: { cid: string; name: string; path: string }) {
   if (!active.value) return;
+  const exists = active.value.boundCategories.some((bound) => bound.cid === item.cid);
+  if (!exists) active.value.boundCategories = [...active.value.boundCategories, { cid: item.cid, name: item.name, path: item.path }];
   active.value.categoryId = item.cid;
   active.value.categoryName = item.name;
   active.value.categoryPath = item.path;
@@ -103,13 +144,40 @@ function bindCategory(item: { cid: string; name: string; path: string }) {
   ElMessage.success(`已绑定类目 ${item.name}（${item.cid}）`);
 }
 
+function setPrimary(card: { cid: string; name: string; path?: string }) {
+  if (!active.value) return;
+  active.value.categoryId = card.cid;
+  active.value.categoryName = card.name;
+  active.value.categoryPath = card.path ?? '';
+  touch();
+}
+
+function removeBound(cid: string) {
+  if (!active.value) return;
+  active.value.boundCategories = active.value.boundCategories.filter((item) => item.cid !== cid);
+  if (active.value.categoryId === cid) {
+    const next = active.value.boundCategories[0];
+    active.value.categoryId = next?.cid ?? '';
+    active.value.categoryName = next?.name ?? '';
+    active.value.categoryPath = next?.path ?? '';
+  }
+  touch();
+}
+
+/** 生成时按商品实际类目匹配：把候选类目一起交给模型做分类兜底。 */
+function toggleAllBound() {
+  if (!active.value) return;
+  ElMessage.info(active.value.boundCategories.length
+    ? `已绑定 ${active.value.boundCategories.length} 个类目，生成时模型会在这几个类目里选最贴近的`
+    : '还没有绑定类目，用左侧搜索添加');
+}
+
 function togglePid(pid: number, checked: boolean) {
   if (!active.value) return;
   const set = new Set(active.value.selectedPids);
   if (checked) set.add(pid);
   else {
     set.delete(pid);
-    // 取消勾选就把默认值一起清掉，避免"没选却仍按默认值写入"。
     active.value.attributeDefaults = (active.value.attributeDefaults ?? []).filter((item) => item.pid !== pid);
   }
   active.value.selectedPids = [...set];
@@ -129,7 +197,6 @@ function setDefaultVid(pid: number, vid: unknown) {
   touch();
 }
 
-/** 必填属性一次全勾上：勾选只是让 AI 重点输出 + 允许配默认值，真正的完整性仍由必填校验兜底。 */
 function selectAllRequired() {
   if (!active.value || !rules.value) return;
   const required = rules.value.productAttributeRules.filter((rule) => rule.required).map((rule) => rule.pid);
@@ -145,9 +212,8 @@ function clearSelection() {
 }
 
 /**
- * 非电器商品预设：把"是否带电池=否""供电方式=无需接电使用"选上。
- * 这两项会连带豁免电池类型/数量/容量、工作电压、插头规格等必填项，
- * 摆件、笔筒这类商品基本都适用；灯具、充电类商品别点这个按钮。
+ * 非电器预设：是否带电池=否 / 供电方式=无需接电使用。
+ * 这两项会豁免电池类型、容量、工作电压、插头规格等 6 个必填项。
  */
 function presetNonElectric() {
   if (!active.value || !rules.value) return;
@@ -172,6 +238,18 @@ function presetNonElectric() {
   active.value.attributeDefaults = defaults;
   touch();
   ElMessage.success(hit ? `已套用非电器预设（${hit} 项），电池与电压类必填自动豁免` : '当前类目没有电池/供电相关属性');
+}
+
+/** 轮播图提示词：第 N 张生成什么，按顺序排。 */
+function addCarousel() {
+  if (!active.value) return;
+  active.value.carouselPrompts = [...active.value.carouselPrompts, { ratio: active.value.imageRatio || '1:1', prompt: '' }];
+  touch();
+}
+function removeCarousel(index: number) {
+  if (!active.value) return;
+  active.value.carouselPrompts = active.value.carouselPrompts.filter((_, position) => position !== index);
+  touch();
 }
 
 async function loadRules() {
@@ -207,30 +285,32 @@ async function loadRules() {
 }
 
 watch(() => active.value?.categoryId, () => { void loadRules(); }, { immediate: true });
-watch(() => props.activeId, () => { results.value = []; keyword.value = ''; alignOrigin(); });
+watch(() => props.activeId, () => { results.value = []; keyword.value = ''; alignOrigin(); alignCategories(); });
 watch(originCountries, () => { alignOrigin(); });
 </script>
 
 <template>
   <div class="tpl">
-    <section class="tpl-left">
+    <aside class="tpl-left">
       <header class="tpl-left-head">
-        <h3>常用 Temu 类目</h3>
-        <el-button text type="primary" size="small" @click="emit('create')">+ 新建模板</el-button>
+        <h3>类目生图模板</h3>
+        <el-button text type="primary" size="small" @click="emit('create', groupFilter === '全部' ? '通用模板' : groupFilter)">+ 新建</el-button>
       </header>
-      <div class="tpl-search">
-        <el-input v-model="keyword" placeholder="搜索类目名称或 ID，如 摆件 / 12140" clearable size="small" @keyup.enter="search" />
-        <el-button size="small" :loading="searching" @click="search">搜索</el-button>
-      </div>
-      <div v-if="results.length" class="tpl-results">
-        <div v-for="item in results" :key="item.cid" class="result" @click="bindCategory(item)">
-          <div class="result-name">{{ item.name }}<span class="cid">{{ item.cid }}</span></div>
-          <div class="result-path">{{ item.path }}</div>
-        </div>
+      <div class="group-list">
+        <button
+          v-for="group in groups"
+          :key="group"
+          class="group"
+          :class="{ active: groupFilter === group }"
+          @click="groupFilter = group"
+        >
+          <span>{{ group }}</span>
+          <span class="group-count">{{ group === '全部' ? templates.length : (groupCount.get(group) ?? 0) }}</span>
+        </button>
       </div>
       <el-scrollbar class="tpl-list">
         <div
-          v-for="item in templates"
+          v-for="item in visibleTemplates"
           :key="item.id"
           class="tpl-item"
           :class="{ active: item.id === activeId }"
@@ -242,27 +322,71 @@ watch(originCountries, () => { alignOrigin(); });
           </div>
           <div class="tpl-item-side">
             <span class="cid">{{ item.categoryId || '—' }}</span>
-            <el-button text size="small" @click.stop="emit('remove', item.id)">删除</el-button>
+            <el-button text size="small" @click.stop="emit('remove', item.id)">删</el-button>
           </div>
         </div>
-        <el-empty v-if="!templates.length" description="还没有类目模板" :image-size="60" />
+        <el-empty v-if="!visibleTemplates.length" :description="`「${groupFilter}」下还没有模板`" :image-size="60" />
       </el-scrollbar>
-    </section>
+    </aside>
 
     <section v-if="active" class="tpl-main">
-      <el-tabs v-model="tab" class="tpl-tabs">
-        <el-tab-pane label="常用 Temu 类目" name="category" />
-        <el-tab-pane label="类目生图模板" name="image" />
-        <el-tab-pane label="标题提示词模板" name="title" />
-        <el-tab-pane label="包装模板" name="package" />
-      </el-tabs>
+      <div class="kind-tabs">
+        <button
+          v-for="kind in KINDS"
+          :key="kind.key"
+          class="kind"
+          :class="{ active: tab === kind.key }"
+          @click="tab = kind.key"
+        >{{ kind.label }}</button>
+        <span class="autosave">已自动保存</span>
+      </div>
+
+      <div class="name-row">
+        <el-input v-model="active.name" size="small" placeholder="模板名称" class="name-input" @change="touch" />
+        <el-select v-model="active.groupName" size="small" class="group-select" @change="touch">
+          <el-option v-for="group in groups.filter((item) => item !== '全部')" :key="group" :label="group" :value="group" />
+        </el-select>
+        <span class="hint">主体类目 {{ active.categoryId || '未绑定' }}</span>
+      </div>
 
       <template v-if="tab === 'category'">
         <div class="card">
           <div class="card-head">
-            <el-input v-model="active.name" size="small" class="name-input" @change="touch" />
-            <span class="hint">类目 ID {{ active.categoryId || '未绑定' }}</span>
+            <h4>绑定常用类目</h4>
+            <div class="head-tools">
+              <el-input v-model="keyword" size="small" placeholder="搜索类目名称或 ID" class="kw" @keyup.enter="search" />
+              <el-button size="small" :loading="searching" @click="search">搜索</el-button>
+              <el-button size="small" text type="primary" @click="toggleAllBound">全选</el-button>
+            </div>
           </div>
+          <div v-if="results.length" class="results">
+            <div v-for="item in results" :key="item.cid" class="result" @click="bindCategory(item)">
+              <div class="result-name">{{ item.name }}<span class="cid">{{ item.cid }}</span></div>
+              <div class="result-path">{{ item.path }}</div>
+            </div>
+          </div>
+          <div class="cat-grid">
+            <div
+              v-for="card in boundCards"
+              :key="card.cid"
+              class="cat-card"
+              :class="{ primary: card.cid === active.categoryId }"
+              @click="setPrimary(card)"
+            >
+              <div class="cat-thumb">{{ card.name.slice(0, 6) }}</div>
+              <div class="cat-info">
+                <div class="cat-name">{{ card.name }}</div>
+                <div class="cat-meta">ID: {{ card.cid }}</div>
+              </div>
+              <el-button text size="small" class="cat-remove" @click.stop="removeBound(card.cid)">×</el-button>
+            </div>
+            <div v-if="!boundCards.length" class="cat-empty">还没有绑定类目，用右上角搜索添加；一张卡片对应一个叶子类目。</div>
+          </div>
+          <p class="hint">点卡片切换主类目；主类目决定属性枚举与价格公式，其余类目作为 AI 分类的候选。</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h4>基础设置</h4><span class="hint">比例、单位、默认产地</span></div>
           <div class="card-grid">
             <label>单位<el-input-number v-model="active.unit" :min="1" :max="999" size="small" controls-position="right" @change="touch" /></label>
             <label>生图比例
@@ -289,11 +413,10 @@ watch(originCountries, () => { alignOrigin(); });
               </div>
             </label>
           </div>
-          <div class="path">{{ active.categoryPath || '用左侧搜索绑定妙手末级类目' }}</div>
         </div>
 
         <div class="card">
-          <div class="card-head"><h4>价格设置</h4><span class="hint">先选一种方式，只展开对应填写项</span></div>
+          <div class="card-head"><h4>价格设置</h4><span class="hint">先选方式，只展开对应填写项</span></div>
           <el-radio-group v-model="active.pricing.mode" size="small" @change="touch">
             <el-radio-button v-for="(label, mode) in PRICE_MODE_LABELS" :key="mode" :value="mode">{{ label }}</el-radio-button>
           </el-radio-group>
@@ -314,8 +437,7 @@ watch(originCountries, () => { alignOrigin(); });
             <div v-else class="hint">不设置价格：写入时沿用采集价，人工在妙手后台调整。</div>
           </div>
           <div class="formula">
-            最终价 = （采集价 + 利润 + 头程 + 汇率）÷ 系数 ·
-            例：采集价 118.02 元 → <b>{{ samplePrice }}</b> 元
+            最终价 =（采集价 + 利润 + 头程 + 汇率）÷ 系数 · 采集价 118.02 元 → <b>{{ samplePrice }}</b> 元
           </div>
         </div>
 
@@ -331,7 +453,7 @@ watch(originCountries, () => { alignOrigin(); });
           </div>
           <div v-if="rulesLoading" class="hint">读取类目官方属性…</div>
           <div v-else-if="rulesError" class="hint err">{{ rulesError }}</div>
-          <div v-else-if="!rules" class="hint">先在左侧绑定类目，再从妙手官方规则里勾选常用属性。</div>
+          <div v-else-if="!rules" class="hint">先绑定类目，再从妙手官方规则里勾选常用属性。</div>
           <div v-else class="attr-list">
             <div v-for="rule in rules.productAttributeRules" :key="rule.pid" class="attr-row">
               <el-checkbox
@@ -355,26 +477,68 @@ watch(originCountries, () => { alignOrigin(); });
               </el-select>
             </div>
           </div>
-          <p class="hint">勾选后可选默认值：AI 从资料判断不出该属性时直接采用，并在写入记录里标成「默认补齐」。</p>
+          <p class="hint">勾选后可选默认值：AI 判断不出来时直接采用，并在写入记录里标成「默认补齐」。</p>
         </div>
       </template>
 
+      <div v-else-if="tab === 'tk'" class="card">
+        <div class="card-head"><h4>常用 TK 类目</h4><span class="hint">TikTok 站点</span></div>
+        <el-alert type="info" :closable="false" show-icon>
+          <template #title>妙手开放平台当前只提供 Temu（pddkj）类目树，TK 站点类目接口未开放</template>
+          <p class="alert-body">这里先保留位置：等妙手开放 TK 类目后，绑定方式与 Temu 一致（搜索类目 → 选中卡片 → 生图/标题按该类目出）。现在把同一批商品投到 TK，需要先在妙手网页端建 TK 类目模板。</p>
+        </el-alert>
+      </div>
+
       <div v-else-if="tab === 'image'" class="card">
-        <div class="card-head"><h4>类目生图模板</h4><span class="hint">生图比例 {{ active.imageRatio }}</span></div>
-        <el-input v-model="active.imagePrompt" type="textarea" :rows="6" placeholder="描述商品图要保留什么、背景与光线怎么处理、禁止出现什么" @change="touch" />
-        <p class="hint">这段要求会随商品一起送给图生图任务，作为处理当前图片的提示词。</p>
+        <div class="card-head">
+          <h4>轮播图提示词</h4>
+          <el-button text type="primary" size="small" @click="addCarousel">+ 新增提示词</el-button>
+        </div>
+        <div class="carousel-list">
+          <div v-for="(item, index) in active.carouselPrompts" :key="index" class="carousel-item">
+            <div class="carousel-index">第 {{ index + 1 }} 张</div>
+            <el-input
+              v-model="item.prompt"
+              type="textarea"
+              :rows="2"
+              placeholder="这一张要拍什么：白底正面图 / 场景图 / 细节特写…"
+              @change="touch"
+            />
+            <div class="carousel-side">
+              <el-select v-model="item.ratio" size="small" @change="touch">
+                <el-option v-for="ratio in ['1:1', '3:4', '4:3', '16:9']" :key="ratio" :label="ratio" :value="ratio" />
+              </el-select>
+              <el-button text size="small" type="danger" @click="removeCarousel(index)">删除</el-button>
+            </div>
+          </div>
+          <div v-if="!active.carouselPrompts.length" class="hint">还没有轮播图提示词。添加后，补图会按第 1 张、第 2 张…的顺序生成。</div>
+        </div>
+        <div class="card-head sub"><h4>类目生图总要求</h4><span class="hint">整段提示词，随商品一起送给图生图</span></div>
+        <el-input v-model="active.imagePrompt" type="textarea" :rows="5" placeholder="描述商品图要保留什么、背景与光线怎么处理、禁止出现什么" @change="touch" />
       </div>
 
       <div v-else-if="tab === 'title'" class="card">
         <div class="card-head"><h4>标题提示词模板</h4><span class="hint">一批商品按同一套要求处理</span></div>
         <el-input v-model="active.titleRule" type="textarea" :rows="6" placeholder="例如：标题 100 字符内，保留真实品名与关键规格，不写促销词" @change="touch" />
-        <p class="hint">模板里的标题要求会追加到 AI 转换指令中。</p>
+        <p class="hint">模板里的标题要求会追加到 AI 转换指令中；标题长度上限另在「上架与自动化设置」里配置。</p>
       </div>
 
-      <div v-else class="card">
+      <div v-else-if="tab === 'package'" class="card">
         <div class="card-head"><h4>包装模板</h4><span class="hint">官方属性里的包装字段一起核</span></div>
         <el-input v-model="active.packageNote" type="textarea" :rows="6" placeholder="包装尺寸与重量的填写规则，缺失时怎么处理" @change="touch" />
         <p class="hint">包装信息仍以采集资料与妙手官方规则为准，这里只写填写口径。</p>
+      </div>
+
+      <div v-else class="card">
+        <div class="card-head"><h4>说明书模板</h4><span class="hint">材质、合规、使用说明的口径</span></div>
+        <el-input
+          v-model="active.manualNote"
+          type="textarea"
+          :rows="6"
+          placeholder="例如：食品接触类必须写明材质与可接触温度；儿童用品标注适用年龄；不得出现医疗功效描述"
+          @change="touch"
+        />
+        <p class="hint">这段说明会随商品资料一起给模型，用来约束属性填写与文案表述，不会直接写进商品标题。</p>
       </div>
     </section>
     <el-empty v-else description="左侧新建一个类目模板开始" />
@@ -382,47 +546,74 @@ watch(originCountries, () => { alignOrigin(); });
 </template>
 
 <style scoped>
-.tpl{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;min-height:0}
-.tpl-left{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.tpl{display:grid;grid-template-columns:268px minmax(0,1fr);gap:16px;min-height:0}
+.tpl-left{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:0}
 .tpl-left-head{display:flex;align-items:center;justify-content:space-between}
-.tpl-left-head h3{margin:0;font-size:14px}
-.tpl-search{display:flex;gap:8px}
-.tpl-results{border:1px solid var(--el-border-color-lighter);border-radius:8px;max-height:220px;overflow:auto}
-.tpl-results .result{padding:8px 10px;cursor:pointer;border-bottom:1px solid var(--el-border-color-lighter)}
-.tpl-results .result:last-child{border-bottom:none}
-.tpl-results .result:hover{background:var(--el-fill-color-light)}
-.result-name{display:flex;align-items:center;gap:8px;font-size:13px}
-.result-path{color:var(--el-text-color-secondary);font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tpl-left-head h3{margin:0;font-size:13px}
+.group-list{display:flex;flex-wrap:wrap;gap:4px}
+.group{display:flex;align-items:center;gap:4px;border:1px solid var(--el-border-color-lighter);background:transparent;border-radius:14px;padding:3px 9px;font-size:12px;cursor:pointer;color:var(--el-text-color-regular)}
+.group:hover{border-color:var(--el-color-primary-light-5)}
+.group.active{background:var(--el-color-primary-light-9);border-color:var(--el-color-primary-light-5);color:var(--el-color-primary)}
+.group-count{font-size:10px;color:var(--el-text-color-placeholder)}
 .tpl-list{flex:1;min-height:0}
 .tpl-item{display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer}
 .tpl-item:hover{background:var(--el-fill-color-light)}
 .tpl-item.active{background:var(--el-color-primary-light-9);box-shadow:inset 2px 0 0 var(--el-color-primary)}
 .tpl-item-main{min-width:0}
 .tpl-name{font-size:13px;font-weight:600}
-.tpl-meta{font-size:12px;color:var(--el-text-color-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tpl-meta{font-size:11px;color:var(--el-text-color-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tpl-item-side{display:flex;align-items:center;gap:4px;flex:none}
 .cid{font-family:ui-monospace,monospace;font-size:11px;background:var(--el-fill-color);border-radius:4px;padding:1px 5px;color:var(--el-text-color-secondary)}
-.tpl-main{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
-.tpl-tabs :deep(.el-tabs__header){margin-bottom:12px}
+.tpl-main{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto;padding-right:2px}
+.kind-tabs{display:flex;align-items:center;gap:2px;border-bottom:1px solid var(--el-border-color-lighter);padding-bottom:6px;flex-wrap:wrap}
+.kind{border:none;background:transparent;font-size:13px;color:var(--el-text-color-regular);padding:6px 10px;border-radius:6px;cursor:pointer}
+.kind:hover{background:var(--el-fill-color-light)}
+.kind.active{color:var(--el-color-primary);background:var(--el-color-primary-light-9);font-weight:600}
+.autosave{margin-left:auto;font-size:11px;color:var(--el-text-color-placeholder)}
+.name-row{display:flex;align-items:center;gap:10px}
+.name-input{max-width:220px}
+.group-select{width:130px}
 .card{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:10px;padding:14px}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
-.card-head h4{margin:0;font-size:14px}
-.name-input{max-width:180px}
+.card-head.sub{margin-top:14px}
+.card-head h4{margin:0;font-size:13px}
+.head-tools{display:flex;align-items:center;gap:6px}
+.kw{width:180px}
+.results{border:1px solid var(--el-border-color-lighter);border-radius:8px;max-height:200px;overflow:auto;margin-bottom:10px}
+.result{padding:7px 10px;cursor:pointer;border-bottom:1px solid var(--el-border-color-lighter)}
+.result:last-child{border-bottom:none}
+.result:hover{background:var(--el-fill-color-light)}
+.result-name{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.result-path{color:var(--el-text-color-secondary);font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.cat-card{position:relative;display:flex;gap:8px;align-items:center;border:1px solid var(--el-border-color-lighter);border-radius:8px;padding:8px;cursor:pointer;background:var(--el-bg-color)}
+.cat-card:hover{border-color:var(--el-color-primary-light-5)}
+.cat-card.primary{border-color:var(--el-color-primary);box-shadow:0 0 0 1px var(--el-color-primary-light-7) inset}
+.cat-thumb{width:34px;height:34px;border-radius:6px;background:var(--el-fill-color);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--el-text-color-secondary);flex:none;overflow:hidden;text-align:center;line-height:1.1}
+.cat-info{min-width:0}
+.cat-name{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cat-meta{font-size:11px;color:var(--el-text-color-placeholder)}
+.cat-remove{position:absolute;top:2px;right:2px;padding:0;height:18px;width:18px;min-width:18px;font-size:12px;color:var(--el-text-color-placeholder)}
+.cat-empty{grid-column:1/-1;font-size:12px;color:var(--el-text-color-placeholder);padding:8px 0}
 .card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .card-grid label,.price-body label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--el-text-color-secondary)}
 .origin{display:flex;gap:6px}
 .origin :deep(.el-select){flex:1;min-width:0}
-.path{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}
 .price-body{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:12px}
 .formula{margin-top:10px;font-size:12px;color:var(--el-text-color-secondary)}
 .attr-list{display:flex;flex-direction:column;gap:2px}
 .attr-row{display:flex;align-items:center;gap:10px;min-height:28px}
 .attr-row .el-checkbox{flex:0 0 auto;margin-right:0}
-.attr-default{width:230px;margin-left:auto}
-.attr-actions{display:flex;align-items:center;gap:4px}
+.attr-default{width:210px;margin-left:auto}
+.attr-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .required{color:var(--el-color-danger);margin-left:2px}
 .attr-count{color:var(--el-text-color-placeholder);font-size:11px;margin-left:6px}
-.hint{font-size:12px;color:var(--el-text-color-secondary)}
+.carousel-list{display:flex;flex-direction:column;gap:8px;margin-bottom:4px}
+.carousel-item{display:grid;grid-template-columns:66px minmax(0,1fr) 116px;gap:10px;align-items:start}
+.carousel-index{font-size:12px;color:var(--el-text-color-secondary);padding-top:6px}
+.carousel-side{display:flex;flex-direction:column;gap:4px}
+.alert-body{margin:6px 0 0;font-size:12px;line-height:1.6;color:var(--el-text-color-regular)}
+.hint{font-size:12px;color:var(--el-text-color-secondary);margin:8px 0 0}
 .hint.err{color:var(--el-color-danger)}
-@media(max-width:1100px){.tpl{grid-template-columns:1fr}.card-grid,.price-body,.attr-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:1200px){.tpl{grid-template-columns:1fr}.card-grid,.price-body{grid-template-columns:repeat(2,minmax(0,1fr))}.carousel-item{grid-template-columns:1fr}}
 </style>

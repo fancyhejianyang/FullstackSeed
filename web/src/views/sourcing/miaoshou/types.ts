@@ -34,6 +34,14 @@ export interface TemuTemplate {
   imagePrompt: string;
   /** 包装模板备注 */
   packageNote: string;
+  /** 说明书模板：材质禁忌、合规提示等随商品一起给模型 */
+  manualNote: string;
+  /** 左侧模板分组 */
+  groupName: string;
+  /** 已绑定的常用类目，一个模板可挂多个叶子类目 */
+  boundCategories: Array<{ cid: string; name: string; path?: string }>;
+  /** 轮播图提示词，按第 1 张、第 2 张…顺序 */
+  carouselPrompts: Array<{ ratio: string; prompt: string }>;
   pricing: PricingRule;
   /** 已勾选的官方属性 pid，用于在商品里优先展示 */
   selectedPids: number[];
@@ -76,6 +84,8 @@ export type PublishStatus = 'none' | 'published' | 'failed';
 
 export interface WriteRecord {
   id: string;
+  /** 对应采集箱行的 key（itemId-boxDetailId），处理台据此判断"已写入" */
+  itemKey?: string;
   title: string;
   cover?: string;
   at: number;

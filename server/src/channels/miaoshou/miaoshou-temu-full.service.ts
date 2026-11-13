@@ -444,6 +444,10 @@ export class MiaoshouTemuFullService {
     categoryId?: string;
     /** 模板里的标题要求与产地默认值，追加到指令里。 */
     titleRule?: string;
+    /** 自动标题的长度区间，例如 [56, 85] */
+    titleLength?: [number, number];
+    /** 类目生图要求：以图建品时约束生成的图长什么样 */
+    imagePrompt?: string;
     originCountry?: string;
     originProvince?: string;
     /** 模板里配的属性默认值：AI 没给该属性时按它补齐，并记入 defaultedFields。 */
@@ -483,6 +487,10 @@ export class MiaoshouTemuFullService {
     const shopTarget = await this.resolveShopTarget(payload.shopId);
     const templateNotes = [
       payload.titleRule?.trim() ? `标题要求：${payload.titleRule.trim()}` : '',
+      Array.isArray(payload.titleLength) && payload.titleLength.length === 2
+        ? `标题长度：${Number(payload.titleLength[0])}-${Number(payload.titleLength[1])} 个字符`
+        : '',
+      payload.imagePrompt?.trim() ? `生图要求：${payload.imagePrompt.trim()}` : '',
       payload.originCountry?.trim() || payload.originProvince?.trim()
         ? `默认产地：${[payload.originCountry?.trim(), payload.originProvince?.trim()].filter(Boolean).join(' / ')}；仅当资料无产地信息时使用`
         : '',

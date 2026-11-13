@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { missingLabel } from './labels';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -8,11 +9,18 @@ const props = defineProps<{
   generatedImages: string[];
   skuImages: string[];
   sourceTitle: string;
-}>();
-const emit = defineEmits<{
+  /** 当前是第几个商品 / 共几个，用于标题栏定位 */
+  ordinal?: number;
+  totalCount?: number;
+  /** 缺项未补齐时不允许直接写入 */
+  confirmDisabled?: boolean;
+  confirmText?: string;
+}>();const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void;
   (event: 'confirm'): void;
   (event: 'detail'): void;
+  (event: 'prev'): void;
+  (event: 'next'): void;
 }>();
 
 const visible = computed({
@@ -93,6 +101,7 @@ function step(delta: number) {
     <template #header>
       <div class="preview-head">
         <span class="preview-title">商品快速预览</span>
+        <span v-if="ordinal" class="preview-ord">第 {{ ordinal }} 个商品<template v-if="totalCount"> · 共 {{ totalCount }} 个</template></span>
         <span class="preview-meta">生成图 {{ generatedImages.length }} · 采集图 {{ collectedImages.length }} · SKU 图 {{ skuImages.length }}</span>
       </div>
     </template>
@@ -120,7 +129,12 @@ function step(delta: number) {
             @click="index = position"
           />
         </div>
-        <p class="hint">点缩略图切换图片，也可点大图放大查看</p>
+        <div class="stage-foot">
+          <span class="hint">← → 切换图片</span>
+          <span class="hint">·</span>
+          <el-button text size="small" :disabled="!totalCount || totalCount <= 1" @click="emit('prev')">上一个商品</el-button>
+          <el-button text size="small" :disabled="!totalCount || totalCount <= 1" @click="emit('next')">下一个商品</el-button>
+        </div>
       </div>
 
       <div class="preview-right">
@@ -163,7 +177,7 @@ function step(delta: number) {
             <span class="missing-title">待补字段</span>
           </template>
           <div class="missing-list">
-            <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ field }}</el-tag>
+            <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
           </div>
         </el-alert>
       </div>
@@ -172,7 +186,7 @@ function step(delta: number) {
     <template #footer>
       <div class="footer">
         <el-button @click="emit('detail')">打开完整详情</el-button>
-        <el-button type="primary" @click="emit('confirm')">确认无误并写入妙手未发布</el-button>
+        <el-button type="primary" :disabled="confirmDisabled" @click="emit('confirm')">{{ confirmText || '确认无误并写入妙手未发布' }}</el-button>
       </div>
     </template>
   </el-dialog>
@@ -181,6 +195,7 @@ function step(delta: number) {
 <style scoped>
 .preview-head{display:flex;align-items:baseline;gap:12px}
 .preview-title{font-size:15px;font-weight:600}
+.preview-ord{font-size:12px;color:var(--el-text-color-regular)}
 .preview-meta{font-size:12px;color:var(--el-text-color-secondary)}
 .preview{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px}
 .preview-left{min-width:0;display:flex;flex-direction:column;gap:10px}
@@ -208,5 +223,7 @@ function step(delta: number) {
 .missing-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .footer{display:flex;justify-content:flex-end;gap:10px}
 .hint{font-size:12px;color:var(--el-text-color-placeholder);margin:0}
+.stage-foot{display:flex;align-items:center;gap:2px}
+.stage-foot :deep(.el-button){padding:0 4px;height:22px}
 @media(max-width:960px){.preview{grid-template-columns:1fr}}
 </style>

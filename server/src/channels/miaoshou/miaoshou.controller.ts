@@ -52,6 +52,8 @@ export class MiaoshouController {
     imageUrls?: string[];
     categoryId?: string;
     titleRule?: string;
+    titleLength?: [number, number];
+    imagePrompt?: string;
     originCountry?: string;
     originProvince?: string;
     attributeDefaults?: Array<{ pid: number; vid: number }>;

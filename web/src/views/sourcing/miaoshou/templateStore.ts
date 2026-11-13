@@ -23,6 +23,13 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
     imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    manualNote: '',
+    groupName: '通用模板',
+    boundCategories: [],
+    carouselPrompts: [
+      { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
+      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
+    ],
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -41,6 +48,13 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
     imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
+    manualNote: '',
+    groupName: '通用模板',
+    boundCategories: [],
+    carouselPrompts: [
+      { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
+      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
+    ],
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -62,6 +76,10 @@ export function createTemplate(name = '新模板'): TemuTemplate {
     titleRule: '',
     imagePrompt: '',
     packageNote: '',
+    manualNote: '',
+    groupName: '通用模板',
+    boundCategories: [],
+    carouselPrompts: [],
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
     attributeDefaults: [],
@@ -138,16 +156,46 @@ export interface WorkbenchSettings {
   aiConfigId?: number;
   imageAiConfigId?: number;
   shopId?: number;
+  /** 发布目标：平台固定 Temu（妙手 pddkj 站点即 Temu 全托），模式可选全托 / 半托 */
+  publishPlatform?: string;
+  publishMode?: string;
+  /** 写入位置：draft=只进妙手未发布，publish=直接推到店铺后台 */
+  writeTarget?: 'draft' | 'publish';
+  /** 题图张数，补图与"图片不足"判断都用它 */
+  imageCount?: number;
+  skuImageEnabled?: boolean;
+  /** 自动标题字符区间，[最小, 最大] */
+  titleLength?: [number, number];
+  useOfficialAttributes?: boolean;
+  keepCollectPrice?: boolean;
+  autoGenerateImage?: boolean;
+  imageProduct?: string;
+  /** 并发处理数：AI 转换单次两三分钟，太大会把妙手限流打满 */
+  concurrency?: number;
 }
 
 const SETTINGS_KEY = 'miaoshou.temu.settings.v1';
 
+export const DEFAULT_SETTINGS: Required<Omit<WorkbenchSettings, 'aiConfigId' | 'imageAiConfigId' | 'shopId'>> = {
+  publishPlatform: 'Temu',
+  publishMode: '全托',
+  writeTarget: 'draft',
+  imageCount: 6,
+  skuImageEnabled: false,
+  titleLength: [56, 85],
+  useOfficialAttributes: true,
+  keepCollectPrice: true,
+  autoGenerateImage: false,
+  imageProduct: 'image2',
+  concurrency: 2,
+};
+
 export function loadSettings(): WorkbenchSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw ? (JSON.parse(raw) as WorkbenchSettings) : {};
+    return raw ? { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as WorkbenchSettings) } : { ...DEFAULT_SETTINGS };
   } catch {
-    return {};
+    return { ...DEFAULT_SETTINGS };
   }
 }
 

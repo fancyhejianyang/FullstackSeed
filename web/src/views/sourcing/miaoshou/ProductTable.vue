@@ -1,0 +1,788 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  createMiaoshouFullItem,
+  getMiaoshouPublicDetail,
+  listMiaoshouFullBoxItems,
+  listMiaoshouPublicItems,
+  startMiaoshouImageProcessing,
+  transformMiaoshouProduct,
+  waitForAiMaterialImage,
+  type MiaoshouFullItem,
+} from '@/api/sourcing';
+import { appendRecord, loadRecords } from './ledgerStore';
+import { computePrice } from './pricing';
+import { dropResult, resultOf, setResult, setTask, taskOf, tasks } from './taskStore';
+import type { SkuRow, TemuTemplate, WriteRecord } from './types';
+import type { WorkbenchSettings } from './templateStore';
+import PreviewDialog from './PreviewDialog.vue';
+
+const props = defineProps<{
+  shopId?: number;
+  shops: Array<{ shopId: number; shopNick?: string; platformShopName?: string; siteName?: string; site?: string }>;
+  aiConfigId?: number;
+  imageAiConfigId?: number;
+  template: TemuTemplate | null;
+  settings: WorkbenchSettings;
+}>();
+const emit = defineEmits<{
+  (event: 'wrote', record: WriteRecord): void;
+  (event: 'edit', row: MiaoshouFullItem): void;
+  (event: 'settings'): void;
+  (event: 'records'): void;
+}>();
+
+const PAGE_SIZES = [20, 50, 100];
+const source = ref<'fullBox' | 'noClaimed'>('fullBox');
+const rows = ref<MiaoshouFullItem[]>([]);
+const loading = ref(false);
+const pageNo = ref(1);
+const pageSize = ref(50);
+const total = ref(0);
+const keyword = ref('');
+const checked = ref<string[]>([]);
+const filterPhase = ref<'all' | 'untouched' | 'missing' | 'ready' | 'written' | 'failed'>('all');
+const filterImage = ref<'all' | 'has' | 'none'>('all');
+
+const queue = ref<string[]>([]);
+const runningSet = ref<Set<string>>(new Set());
+const cancelled = new Set<string>();
+const writing = ref(false);
+const compensating = ref(false);
+/** 批量补图产出的图只在内存里，转换时一起送给模型。 */
+const extraImages = new Map<string, string[]>();
+
+const previewVisible = ref(false);
+const previewRow = ref<MiaoshouFullItem | null>(null);
+const previewIndex = ref(0);
+const detailVisible = ref(false);
+const detailJson = ref('');
+
+const ledger = ref<WriteRecord[]>(loadRecords());
+const ledgerByItem = computed(() => {
+  const map = new Map<string, WriteRecord>();
+  for (const record of ledger.value) {
+    const id = String(record.itemKey ?? '');
+    if (id && !map.has(id)) map.set(id, record);
+  }
+  return map;
+});
+
+const targetImageCount = computed(() => Math.max(1, Number(props.settings.imageCount) || 6));
+
+function resultData(response: any): any { return response?.data?.data ?? response?.data ?? response; }
+
+function itemId(row: MiaoshouFullItem): number {
+  return Number(row.commonCollectBoxDetailId ?? row.detailId ?? row.collectBoxDetailId ?? row.id ?? 0) || 0;
+}
+/** 同一采集商品可能挂在多个店铺下，行 key 必须带明细 ID，否则勾选会串行。 */
+function rowKey(row: MiaoshouFullItem): string {
+  return `${itemId(row)}-${String(row.collectBoxDetailId ?? row.detailId ?? '')}`;
+}
+function boxDetailId(row: MiaoshouFullItem | null): number {
+  return Number(row?.collectBoxDetailId ?? row?.detailId ?? 0) || 0;
+}
+function rowShopIds(row: MiaoshouFullItem | null): number[] {
+  const ids = (row?.collectBoxDetailShopList ?? []).map((item) => Number(item?.shopId)).filter((id) => Number.isFinite(id) && id > 0);
+  if (ids.length) return ids;
+  return props.shopId ? [props.shopId] : [];
+}
+function shopName(id: number): string {
+  const hit = props.shops.find((shop) => Number(shop.shopId) === Number(id));
+  return hit?.platformShopName || hit?.shopNick || String(id);
+}
+function apiErrorText(error: unknown): string {
+  const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
+  if (typeof message === 'string' && message) return message;
+  return error instanceof Error ? error.message : '';
+}
+function toastError(error: unknown, fallback: string) {
+  ElMessage.error({ message: apiErrorText(error) || fallback, grouping: true });
+}
+async function retryOnRateLimit<T>(run: () => Promise<T>, attempts = 2): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await run(); } catch (error) {
+      if (attempt >= attempts || !apiErrorText(error).includes('频率超限')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+    }
+  }
+}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function collectedImages(row: MiaoshouFullItem): string[] {
+  const own = Array.isArray(row.imgUrls) ? (row.imgUrls as string[]).filter(Boolean) : [];
+  if (own.length) return own;
+  const thumb = String(row.thumbnail ?? '');
+  return thumb ? [thumb] : [];
+}
+function imageCountOf(row: MiaoshouFullItem): number {
+  return collectedImages(row).length + (extraImages.get(rowKey(row))?.length ?? 0);
+}
+function updatedAtOf(row: MiaoshouFullItem): number {
+  const task = taskOf(rowKey(row));
+  if (task.updatedAt) return task.updatedAt;
+  const value = row.gmtCreate ?? row.updateTime ?? row.updateAt ?? row.modifiedTime ?? row.createdAt;
+  if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
+  // 妙手返回 "2026-11-12 17:20:59"，Safari/旧内核解析不了空格分隔，统一换成 ISO 形态
+  const text = String(value ?? '').trim().replace(' ', 'T');
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function timeText(value: number): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  const pad = (input: number) => String(input).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 状态优先级：显式任务态 > 写入台账 > 未处理。 */
+function phaseOf(row: MiaoshouFullItem): ReturnType<typeof taskOf>['phase'] {
+  const key = rowKey(row);
+  const task = taskOf(key);
+  const phase = task.phase !== 'idle' ? task.phase : (ledgerByItem.value.has(key) ? 'written' : 'idle');
+  // 转换结果只在内存：刷新后状态还在、结果没了，ready/missing 降级成未处理，
+  // 否则点开预览是空数据、点写入也拿不到 payload。
+  if ((phase === 'ready' || phase === 'missing') && !resultOf(key)) return 'idle';
+  return phase;
+}
+const PHASE_TEXT: Record<string, string> = {
+  idle: 'SKU 未生成', queued: '排队中', running: 'AI 生成中', ready: 'SKU 已生成', missing: '待补齐', failed: '处理失败', written: '已写入妙手',
+};
+const PHASE_TYPE: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
+  idle: 'info', queued: 'info', running: 'primary', ready: 'success', missing: 'warning', failed: 'danger', written: 'success',
+};
+
+const decoratedRows = computed(() => rows.value.map((row) => {
+  const key = rowKey(row);
+  const task = taskOf(key);
+  const phase = phaseOf(row);
+  return { row, key, phase, task, images: imageCountOf(row), updatedAt: updatedAtOf(row) };
+}));
+
+const visibleRows = computed(() => {
+  const term = keyword.value.trim().toLowerCase();
+  return decoratedRows.value.filter((item) => {
+    if (term && !String(item.row.title ?? '').toLowerCase().includes(term) && !String(itemId(item.row)).includes(term)) return false;
+    if (filterImage.value === 'has' && item.images <= 0) return false;
+    if (filterImage.value === 'none' && item.images > 0) return false;
+    if (filterPhase.value === 'all') return true;
+    if (filterPhase.value === 'untouched') return item.phase === 'idle';
+    if (filterPhase.value === 'missing') return item.phase === 'missing';
+    if (filterPhase.value === 'ready') return item.phase === 'ready';
+    if (filterPhase.value === 'written') return item.phase === 'written';
+    return item.phase === 'failed';
+  });
+});
+
+const stats = computed(() => {
+  const list = decoratedRows.value;
+  return {
+    all: list.length,
+    missing: list.filter((item) => item.phase === 'missing').length,
+    ready: list.filter((item) => item.phase === 'ready').length,
+    failed: list.filter((item) => item.phase === 'failed').length,
+  };
+});
+const checkedRows = computed(() => decoratedRows.value.filter((item) => checked.value.includes(item.key)));
+const checkedReady = computed(() => checkedRows.value.filter((item) => item.phase === 'ready'));
+const busyCount = computed(() => runningSet.value.size + queue.value.length);
+const willWrite = computed(() => writing.value);
+/** 补图缺口：按生成设置的题图数算，只看已选中的行。 */
+const imageGap = computed(() => checkedRows.value.reduce((sum, item) => sum + Math.max(0, targetImageCount.value - item.images), 0));
+const writtenTotal = computed(() => ledger.value.filter((record) => record.status === 'success').length);
+
+function toggleAll(value: boolean) {
+  checked.value = value ? visibleRows.value.map((item) => item.key) : [];
+}
+function onSelectionChange(selection: Array<{ key: string }>) {
+  checked.value = selection.map((item) => item.key);
+}
+
+async function loadItems() {
+  loading.value = true;
+  try {
+    if (source.value === 'fullBox') {
+      const data = resultData(await retryOnRateLimit(() => listMiaoshouFullBoxItems({ pageNo: pageNo.value, pageSize: pageSize.value })));
+      rows.value = data?.detailList ?? data?.list ?? [];
+      const serverTotal = Number(data?.total ?? data?.totalCount ?? 0);
+      total.value = serverTotal || (pageNo.value - 1) * pageSize.value + rows.value.length + (rows.value.length >= pageSize.value ? 1 : 0);
+    } else {
+      const data = resultData(await retryOnRateLimit(() => listMiaoshouPublicItems({ pageNo: pageNo.value, pageSize: pageSize.value, filter: { tabPaneName: 'noClaimed' } })));
+      rows.value = data?.detailList ?? data?.list ?? data?.records ?? data?.items ?? [];
+      total.value = Number(data?.total ?? data?.totalCount ?? rows.value.length);
+    }
+    ledger.value = loadRecords();
+  } catch (error) { toastError(error, '获取采集箱失败'); }
+  finally { loading.value = false; }
+}
+
+function switchSource() {
+  pageNo.value = 1;
+  checked.value = [];
+  void loadItems();
+}
+
+/** 详情只在内存用，返回统一解开妙手那层 data / editCommonCollectBoxDetail 包装。 */
+async function fetchDetail(row: MiaoshouFullItem): Promise<Record<string, any>> {
+  const id = itemId(row);
+  if (!id) return row as Record<string, any>;
+  const data = resultData(await retryOnRateLimit(() => getMiaoshouPublicDetail({ commonCollectBoxDetailId: id })));
+  const box = data?.editCommonCollectBoxDetail;
+  const item = Array.isArray(box) ? box[0] : box;
+  if (item && typeof item === 'object') return (item.siteCollectItemInfo ?? item) as Record<string, any>;
+  if (data?.siteCollectItemInfo) return data.siteCollectItemInfo as Record<string, any>;
+  return (data && typeof data === 'object' ? data : row) as Record<string, any>;
+}
+
+function unwrapTransform(response: any): Record<string, any> {
+  const body = (response as any)?.data ?? response;
+  return (body?.siteCollectItemInfo ?? (response as any)?.siteCollectItemInfo ?? body ?? {}) as Record<string, any>;
+}
+
+class CancelledError extends Error {}
+
+/** 配置类错误（模型不支持看图、AI 配置失效）会让整批都失败，没必要继续烧时间。 */
+function isFatal(message: string): boolean {
+  return /AI 配置|配置 ID|未找到可用|未启用/.test(message) && !/识别图片/.test(message);
+}
+/** 当前模型没配视觉接口时，降级成纯文本转换，比整批失败有用。 */
+function isVisionMissing(message: string): boolean {
+  return /识别图片|识图|视觉|vision/i.test(message);
+}
+
+/** 行级 AI 转换：取详情 → 送模型 → 落状态。失败不阻断队列，其余行继续跑。 */
+async function runOne(key: string) {
+  const row = rows.value.find((item) => rowKey(item) === key);
+  if (!row) return;
+  if (cancelled.has(key)) {
+    cancelled.delete(key);
+    setTask(key, { phase: 'idle', progress: 0, message: undefined });
+    return;
+  }
+  runningSet.value = new Set([...runningSet.value, key]);
+  setTask(key, { phase: 'running', progress: 12, message: undefined, missing: undefined });
+  try {
+    if (!props.aiConfigId) throw new Error('请先在系统设置里填写内容创作 AI 配置');
+    const detail = await fetchDetail(row);
+    if (cancelled.has(key)) throw new CancelledError();
+    setTask(key, { phase: 'running', progress: 45 });
+    const images = [...(extraImages.get(key) ?? []), ...collectedImages(row)].slice(0, 8);
+    const base = {
+      aiConfigId: props.aiConfigId,
+      shopId: props.shopId,
+      sourceData: detail,
+      categoryId: props.template?.categoryId || undefined,
+      titleRule: props.template?.titleRule || undefined,
+      titleLength: props.settings.titleLength,
+      originCountry: props.template?.originCountry || undefined,
+      originProvince: props.template?.originProvince || undefined,
+      selectedPids: props.template?.selectedPids?.length ? props.template.selectedPids : undefined,
+      attributeDefaults: props.template?.attributeDefaults?.length ? props.template.attributeDefaults : undefined,
+    };
+    let response: any;
+    let degraded = false;
+    try {
+      response = await transformMiaoshouProduct({ ...base, imageUrls: images });
+    } catch (error) {
+      const text = apiErrorText(error);
+      if (!isVisionMissing(text) || !images.length) throw error;
+      setTask(key, { phase: 'running', progress: 60, message: '模型不支持识图，正在按文本资料重试' });
+      response = await transformMiaoshouProduct({ ...base, imageUrls: [] });
+      degraded = true;
+    }
+    if (cancelled.has(key)) throw new CancelledError();
+    const info = unwrapTransform(response);
+    if (props.shopId) {
+      const site = props.shops.find((shop) => Number(shop.shopId) === Number(props.shopId))?.site;
+      info.collectBoxDetailShopList = [{ shopId: props.shopId, ...(site ? { site } : {}) }];
+    }
+    applyTemplatePrice(info);
+    setResult(key, info);
+    const missing = Array.isArray(info.missingFields) ? (info.missingFields as string[]) : [];
+    setTask(key, {
+      phase: missing.length ? 'missing' : 'ready',
+      progress: 100,
+      missing,
+      message: degraded ? '模型不支持识图，已按文本资料转换，建议核对图片相关属性' : undefined,
+    });
+  } catch (error) {
+    if (error instanceof CancelledError) { setTask(key, { phase: 'idle', progress: 0, message: undefined }); return; }
+    const message = apiErrorText(error) || 'AI 转换失败';
+    setTask(key, { phase: 'failed', progress: 100, message });
+    // 整批都会撞上的错误就直接停队列，把剩下的还原成未处理，别让 40 条各失败一次
+    if (isFatal(message) && queue.value.length) {
+      const rest = [...queue.value];
+      queue.value = [];
+      for (const item of rest) setTask(item, { phase: 'idle', progress: 0, message: undefined });
+      ElMessage.error({ message: `已停止队列：${message}`, duration: 8000 });
+    }
+  } finally {
+    const next = new Set(runningSet.value);
+    next.delete(key);
+    runningSet.value = next;
+  }
+}
+
+/** 模板价格：只在转换完成时算一次，用户后面手改的价不再覆盖。 */
+function applyTemplatePrice(info: Record<string, any>) {
+  if (!props.template || !info?.skuMap) return;
+  const map = info.skuMap as Record<string, SkuRow>;
+  const fallback = Number(info.price) || 0;
+  for (const sku of Object.values(map)) {
+    const collect = Number(sku?.price ?? fallback) || 0;
+    if (collect <= 0) continue;
+    sku.price = computePrice(collect, props.template.pricing).toFixed(2);
+  }
+}
+
+let pumping = false;
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  const concurrency = Math.max(1, Math.min(4, Number(props.settings.concurrency) || 2));
+  try {
+    while (queue.value.length) {
+      const batch = queue.value.splice(0, concurrency);
+      await Promise.all(batch.map((key) => runOne(key)));
+    }
+  } finally {
+    pumping = false;
+  }
+}
+
+function enqueue(keys: string[]) {
+  const fresh = keys.filter((key) => !runningSet.value.has(key) && !queue.value.includes(key));
+  if (!fresh.length) return;
+  for (const key of fresh) setTask(key, { phase: 'queued', progress: 0, message: undefined });
+  queue.value = [...queue.value, ...fresh];
+  void pump();
+}
+
+function queueChecked() {
+  if (!checked.value.length) { ElMessage.warning('先勾选要处理的商品'); return; }
+  if (!props.aiConfigId) { ElMessage.warning('请先在系统设置里填写内容创作 AI 配置'); return; }
+  enqueue(checked.value);
+  ElMessage.success(`已加入处理队列：${checked.value.length} 个商品，处理完会自动继续下一个`);
+}
+
+function cancelOne(key: string) {
+  if (queue.value.includes(key)) {
+    queue.value = queue.value.filter((item) => item !== key);
+    setTask(key, { phase: 'idle', progress: 0, message: undefined });
+    return;
+  }
+  cancelled.add(key);
+  ElMessage.info('已取消，当前这次调用会在返回后丢弃结果');
+}
+
+function cancelAll() {
+  for (const key of queue.value) setTask(key, { phase: 'idle', progress: 0, message: undefined });
+  queue.value = [];
+  for (const key of runningSet.value) cancelled.add(key);
+}
+
+/** 批量补图：拿采集首图送图生图，产出图和原图一起留作题图。 */
+async function compensateImages() {
+  const targets = checkedRows.value.filter((item) => item.images < targetImageCount.value);
+  if (!targets.length) { ElMessage.warning(`选中的商品题图都已满 ${targetImageCount.value} 张`); return; }
+  if (!props.imageAiConfigId) { ElMessage.warning('请先在系统设置里填写图片生成 AI 配置'); return; }
+  compensating.value = true;
+  let done = 0;
+  const failures: string[] = [];
+  try {
+    for (const item of targets) {
+      const source0 = collectedImages(item.row)[0];
+      if (!source0) { failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：没有采集图`); continue; }
+      try {
+        const started = await startMiaoshouImageProcessing({
+          imageUrl: source0,
+          aiConfigId: props.imageAiConfigId,
+          prompt: props.template?.imagePrompt || '保留商品外观、颜色、材质和结构，只优化背景与光线，让商品更干净突出，不添加配件、文字、水印。',
+        });
+        const url = await waitForAiMaterialImage(started.materialId, started.version);
+        if (!url) throw new Error('图片任务没有返回结果');
+        const list = extraImages.get(item.key) ?? [];
+        extraImages.set(item.key, [url, ...list]);
+        const info = resultOf(item.key);
+        if (info) info.imgUrls = [url, ...(Array.isArray(info.imgUrls) ? info.imgUrls : [])].slice(0, 8);
+        done += 1;
+        await sleep(1200);
+      } catch (error) {
+        failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：${apiErrorText(error) || '补图失败'}`);
+      }
+    }
+    if (done) ElMessage.success(`补图 ${done} 张${failures.length ? `，${failures.length} 个失败` : ''}`);
+    if (failures.length) ElMessage.warning({ message: failures.slice(0, 3).join('；'), duration: 8000 });
+    // 计数依赖 extraImages（非响应式 Map），补完手动触发一次重算
+    rows.value = [...rows.value];
+  } finally { compensating.value = false; }
+}
+
+/** 批量写入未发布：只写 ready 的行，缺项的让人先去补齐，不硬塞。 */
+async function writeChecked(keys?: string[]) {
+  const list = (keys ? decoratedRows.value.filter((item) => keys.includes(item.key)) : checkedReady.value).filter((item) => item.phase === 'ready');
+  if (!list.length) { ElMessage.warning('没有可写入的商品：需要先 AI 转换且缺项已补齐'); return; }
+  if (!props.shopId) { ElMessage.warning('请先在系统设置里选择写入店铺'); return; }
+  writing.value = true;
+  let success = 0;
+  const failures: string[] = [];
+  try {
+    for (const item of list) {
+      const info = resultOf(item.key);
+      if (!info) { failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：转换结果已失效，请重新生成`); continue; }
+      try {
+        const response = await createMiaoshouFullItem({ siteCollectItemInfo: info });
+        const detailId = Number((response as any)?.detailId ?? (response as any)?.data?.detailId ?? 0) || null;
+        const record: WriteRecord = {
+          id: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          itemKey: item.key,
+          title: String(info.title ?? '未命名商品'),
+          cover: String(info.imgUrls?.[0] ?? ''),
+          at: Date.now(),
+          status: 'success',
+          target: '妙手 Temu 全托 · 未发布',
+          cid: String(info.cid ?? ''),
+          generatedImages: extraImages.get(item.key)?.length ?? 0,
+          collectedImages: collectedImages(item.row).length,
+          shopId: props.shopId,
+          publishStatus: 'none',
+          detailId,
+          payload: JSON.parse(JSON.stringify(info)),
+        };
+        appendRecord(record);
+        ledger.value = loadRecords();
+        setTask(item.key, { phase: 'written', progress: 100, message: undefined });
+        success += 1;
+        emit('wrote', record);
+        await sleep(1200);
+      } catch (error) {
+        const message = apiErrorText(error) || '写入失败';
+        failures.push(`${String(item.row.title ?? item.key).slice(0, 14)}：${message}`);
+        setTask(item.key, { phase: 'failed', progress: 100, message });
+      }
+    }
+    if (success) ElMessage.success(`${success} 个商品已写入妙手全托采集箱（未发布）`);
+    if (failures.length) ElMessage.warning({ message: `${failures.length} 个未写入：${failures.slice(0, 2).join('；')}`, duration: 8000 });
+  } finally { writing.value = false; }
+}
+
+function openPreview(row: MiaoshouFullItem, index: number) {
+  previewRow.value = row;
+  previewIndex.value = index;
+  previewVisible.value = true;
+}
+function stepPreview(delta: number) {
+  const list = visibleRows.value;
+  if (!list.length) return;
+  const next = (previewIndex.value + delta + list.length) % list.length;
+  previewIndex.value = next;
+  previewRow.value = list[next].row;
+}
+function previewPayload(): Record<string, any> | null {
+  if (!previewRow.value) return null;
+  return resultOf(rowKey(previewRow.value));
+}
+const previewPhase = computed(() => (previewRow.value ? phaseOf(previewRow.value) : 'idle'));
+const previewConfirmText = computed(() => {
+  if (previewPhase.value === 'ready') return '确认无误并写入妙手未发布';
+  if (previewPhase.value === 'missing') return '还差几项，去编辑页补齐';
+  if (previewPhase.value === 'failed') return '处理失败，先重试';
+  return '请先做 AI 处理';
+});
+function openJson(row: MiaoshouFullItem) {
+  const info = resultOf(rowKey(row));
+  detailJson.value = JSON.stringify(info ?? row, null, 2);
+  detailVisible.value = true;
+}
+/** 预览里的「打开完整详情」= 进单商品编辑页，那里能改属性、SKU、图片 */
+function openEditorFromPreview() {
+  if (!previewRow.value) return;
+  previewVisible.value = false;
+  emit('edit', previewRow.value);
+}
+
+function rowTitle(row: MiaoshouFullItem): string {
+  return String(row.title ?? `商品 ${itemId(row)}`) || `商品 ${itemId(row)}`;
+}
+function rowPlatform(): string {
+  const hit = props.shops.find((shop) => Number(shop.shopId) === Number(props.shopId));
+  return hit?.siteName || 'Temu';
+}
+
+watch([() => props.aiConfigId, () => props.shopId], () => { /* 配置变更只影响后续任务，不回溯已生成结果 */ });
+watch(() => props.settings.imageCount, () => { rows.value = [...rows.value]; });
+onMounted(() => { void loadItems(); });
+defineExpose({ loadItems });
+</script>
+
+<template>
+  <div class="pt">
+    <div v-if="busyCount" class="pt-notice">
+      <span class="dot" />
+      当前还有 {{ busyCount }} 个商品在{{ willWrite ? '写入' : '生成' }}中，新加入的任务会排队，前一个完成后自动继续。
+      <el-button text size="small" type="primary" @click="cancelAll">全部取消</el-button>
+    </div>
+
+    <header class="pt-toolbar">
+      <div class="tool-left">
+        <el-input v-model="keyword" size="small" placeholder="商品名称 / ID" clearable class="search" />
+        <el-select v-model="source" size="small" class="source" @change="switchSource">
+          <el-option label="全部来源（妙手全托）" value="fullBox" />
+          <el-option label="公共采集箱 · 未认领" value="noClaimed" />
+        </el-select>
+        <el-popover placement="bottom-start" :width="260" trigger="click">
+          <template #reference>
+            <el-button size="small">更多筛选<span v-if="filterPhase !== 'all' || filterImage !== 'all'" class="filter-dot" /></el-button>
+          </template>
+          <div class="filter-panel">
+            <label>处理状态
+              <el-select v-model="filterPhase" size="small">
+                <el-option label="全部" value="all" />
+                <el-option label="未处理" value="untouched" />
+                <el-option label="待补齐" value="missing" />
+                <el-option label="可写入" value="ready" />
+                <el-option label="已写入" value="written" />
+                <el-option label="处理失败" value="failed" />
+              </el-select>
+            </label>
+            <label>题图
+              <el-select v-model="filterImage" size="small">
+                <el-option label="全部" value="all" />
+                <el-option label="有题图" value="has" />
+                <el-option label="无题图" value="none" />
+              </el-select>
+            </label>
+            <el-button size="small" text type="primary" @click="filterPhase = 'all'; filterImage = 'all'">重置筛选</el-button>
+          </div>
+        </el-popover>
+        <el-button size="small" :loading="loading" @click="loadItems">检查新采集</el-button>
+      </div>
+      <div class="tool-right">
+        <el-dropdown trigger="click" @command="() => emit('settings')">
+          <el-button size="small">上架与自动化设置</el-button>
+          <template #dropdown>
+            <el-dropdown-menu><el-dropdown-item command="open">打开设置</el-dropdown-item></el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-button size="small" type="primary" :disabled="!checked.length" :loading="busyCount > 0" @click="queueChecked">
+          批量 AI 处理 {{ checked.length || '' }}
+        </el-button>
+        <el-button size="small" :disabled="!checked.length" :loading="compensating" @click="compensateImages">
+          批量补图 {{ imageGap || '' }} 张
+        </el-button>
+        <el-button size="small" type="success" :disabled="!checkedReady.length" :loading="writing" @click="writeChecked()">
+          批量写入未发布 {{ checkedReady.length || '' }}
+        </el-button>
+      </div>
+    </header>
+
+    <div class="pt-stats">
+      <button class="stat" :class="{ active: filterPhase === 'all' }" @click="filterPhase = 'all'">
+        <span class="num">{{ stats.all }}</span><span class="lbl">本页商品</span>
+      </button>
+      <button class="stat warn" :class="{ active: filterPhase === 'missing' }" @click="filterPhase = filterPhase === 'missing' ? 'all' : 'missing'">
+        <span class="num">{{ stats.missing }}</span><span class="lbl">待补齐</span>
+      </button>
+      <button class="stat ok" :class="{ active: filterPhase === 'ready' }" @click="filterPhase = filterPhase === 'ready' ? 'all' : 'ready'">
+        <span class="num">{{ stats.ready }}</span><span class="lbl">可写入</span>
+      </button>
+      <button class="stat bad" :class="{ active: filterPhase === 'failed' }" @click="filterPhase = filterPhase === 'failed' ? 'all' : 'failed'">
+        <span class="num">{{ stats.failed }}</span><span class="lbl">处理失败</span>
+      </button>
+    </div>
+
+    <div class="pt-table" v-loading="loading">
+      <el-table :data="visibleRows" row-key="key" size="small" height="100%" @selection-change="onSelectionChange">
+        <el-table-column type="selection" width="42" :selectable="() => true" />
+        <el-table-column label="商品" min-width="300">
+          <template #header>
+            <div class="head-with-check">
+              <el-checkbox
+                :model-value="checked.length > 0 && checked.length === visibleRows.length"
+                :indeterminate="checked.length > 0 && checked.length < visibleRows.length"
+                @change="(value: any) => toggleAll(Boolean(value))"
+              />
+              <span>商品</span>
+            </div>
+          </template>
+          <template #default="{ row: item }">
+            <div class="cell-product">
+              <el-image
+                v-if="collectedImages(item.row)[0]"
+                :src="collectedImages(item.row)[0]"
+                fit="cover"
+                class="cover"
+                @click="openPreview(item.row, visibleRows.findIndex((hit) => hit.key === item.key))"
+              />
+              <div v-else class="cover empty">无图</div>
+              <div class="meta">
+                <div class="title" :title="rowTitle(item.row)">{{ rowTitle(item.row) }}</div>
+                <div class="sub">
+                  <span class="platform">{{ rowPlatform() }}</span>
+                  <span>采集 {{ timeText(item.updatedAt) }}</span>
+                  <span v-if="rowShopIds(item.row).length">· {{ rowShopIds(item.row).map(shopName).join('、') }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="图片" width="106">
+          <template #default="{ row: item }">
+            <div class="cell-images">
+              <span class="count">题图 {{ item.images }} 张</span>
+              <span class="sub">目标 {{ targetImageCount }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="处理状态" width="190">
+          <template #default="{ row: item }">
+            <div class="cell-state">
+              <div class="state-head">
+                <span class="badge" :class="PHASE_TYPE[item.phase]">{{ PHASE_TEXT[item.phase] }}</span>
+                <span v-if="item.phase === 'running'" class="pct">{{ item.task.progress }}%</span>
+                <span v-else-if="item.phase === 'missing'" class="pct">{{ item.task.missing?.length ?? 0 }} 项</span>
+              </div>
+              <el-progress
+                v-if="['running', 'queued', 'ready', 'missing', 'written'].includes(item.phase)"
+                :percentage="item.task.progress || (item.phase === 'queued' ? 4 : 0)"
+                :stroke-width="4"
+                :show-text="false"
+                :status="item.phase === 'missing' ? 'warning' : item.phase === 'ready' || item.phase === 'written' ? 'success' : undefined"
+              />
+              <div v-if="item.phase === 'failed'" class="state-msg" :title="item.task.message">{{ item.task.message }}</div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="112">
+          <template #default="{ row: item }"><span class="sub">{{ timeText(item.updatedAt) }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="188" fixed="right">
+          <template #default="{ row: item, $index }">
+            <div class="cell-actions">
+              <template v-if="item.phase === 'running' || item.phase === 'queued'">
+                <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
+                <el-button text size="small" type="danger" @click="cancelOne(item.key)">取消</el-button>
+              </template>
+              <template v-else-if="item.phase === 'ready'">
+                <el-button text size="small" type="primary" :loading="writing" @click="writeChecked([item.key])">写入妙手</el-button>
+                <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
+              </template>
+              <template v-else-if="item.phase === 'missing'">
+                <el-button text size="small" type="primary" @click="openPreview(item.row, $index)">去补齐</el-button>
+                <el-button text size="small" @click="emit('edit', item.row)">编辑</el-button>
+              </template>
+              <template v-else-if="item.phase === 'failed'">
+                <el-button text size="small" type="primary" @click="enqueue([item.key])">重试</el-button>
+                <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
+              </template>
+              <template v-else-if="item.phase === 'written'">
+                <el-button text size="small" @click="emit('edit', item.row)">查看</el-button>
+                <el-button text size="small" @click="openJson(item.row)">数据</el-button>
+              </template>
+              <template v-else>
+                <el-button text size="small" type="primary" @click="enqueue([item.key])">AI 处理</el-button>
+                <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
+              </template>
+            </div>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty :description="source === 'fullBox' ? '全托采集箱暂无商品，先去妙手采集' : '公共箱没有未认领商品'" :image-size="70" />
+        </template>
+      </el-table>
+    </div>
+
+    <footer class="pt-foot">
+      <div class="foot-left">
+        <span>当前处理 <b>{{ visibleRows.length }}</b> 条</span>
+        <span>已写入 <b>{{ writtenTotal }}</b> 条</span>
+        <el-button text size="small" type="primary" @click="emit('records')">已写入记录</el-button>
+        <span class="sub">未标注 {{ visibleRows.length }}</span>
+      </div>
+      <el-pagination
+        v-model:current-page="pageNo"
+        v-model:page-size="pageSize"
+        :page-sizes="PAGE_SIZES"
+        :total="total"
+        size="small"
+        layout="prev, pager, next, sizes, jumper"
+        @current-change="loadItems"
+        @size-change="pageNo = 1; loadItems()"
+      />
+    </footer>
+
+    <PreviewDialog
+      v-model="previewVisible"
+      :info="previewPayload()"
+      :collected-images="previewRow ? collectedImages(previewRow) : []"
+      :generated-images="previewRow ? (extraImages.get(rowKey(previewRow)) ?? []) : []"
+      :sku-images="[]"
+      :source-title="String(previewRow?.title ?? '')"
+      :ordinal="previewIndex + 1"
+      :total-count="visibleRows.length"
+      :confirm-disabled="previewPhase !== 'ready'"
+      :confirm-text="previewConfirmText"
+      @confirm="previewRow && writeChecked([rowKey(previewRow)])"
+      @detail="openEditorFromPreview"
+      @prev="stepPreview(-1)"
+      @next="stepPreview(1)"
+    />
+
+    <el-dialog v-model="detailVisible" title="完整商品数据" width="900px" append-to-body>
+      <pre class="json">{{ detailJson }}</pre>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.pt{display:flex;flex-direction:column;gap:10px;min-height:0;height:100%}
+.pt-notice{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--el-color-primary);background:var(--el-color-primary-light-9);border:1px solid var(--el-color-primary-light-7);border-radius:8px;padding:7px 12px}
+.pt-notice .dot{width:6px;height:6px;border-radius:50%;background:var(--el-color-primary);flex:none;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.pt-toolbar{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tool-left,.tool-right{display:flex;align-items:center;gap:8px}
+.search{width:200px}
+.source{width:186px}
+.filter-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--el-color-primary);margin-left:5px;vertical-align:middle}
+.filter-panel{display:flex;flex-direction:column;gap:10px}
+.filter-panel label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--el-text-color-secondary)}
+.pt-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.stat{display:flex;align-items:baseline;gap:8px;border:1px solid var(--el-border-color-lighter);background:var(--el-bg-color);border-radius:10px;padding:10px 14px;cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+.stat:hover{border-color:var(--el-color-primary-light-5)}
+.stat.active{border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}
+.stat .num{font-size:20px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:var(--el-text-color-primary)}
+.stat .lbl{font-size:12px;color:var(--el-text-color-secondary)}
+.stat.warn .num{color:var(--el-color-warning)}
+.stat.ok .num{color:var(--el-color-success)}
+.stat.bad .num{color:var(--el-color-danger)}
+.pt-table{flex:1;min-height:0;border:1px solid var(--el-border-color-lighter);border-radius:10px;overflow:hidden;background:var(--el-bg-color)}
+.pt-table :deep(.el-table__inner-wrapper){height:100%}
+.head-with-check{display:flex;align-items:center;gap:6px}
+.cell-product{display:flex;gap:10px;align-items:flex-start;min-width:0}
+.cover{width:48px;height:48px;border-radius:6px;flex:none;cursor:pointer;background:var(--el-fill-color-light)}
+.cover.empty{display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--el-text-color-placeholder)}
+.meta{min-width:0}
+.title{font-size:12.5px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sub{font-size:11px;color:var(--el-text-color-placeholder);margin-top:3px}
+.platform{display:inline-block;font-size:10px;padding:0 5px;border-radius:3px;background:var(--el-color-warning-light-9);color:var(--el-color-warning);margin-right:5px}
+.cell-images{display:flex;flex-direction:column;gap:2px}
+.cell-images .count{font-size:12px;font-variant-numeric:tabular-nums}
+.cell-state{display:flex;flex-direction:column;gap:5px}
+.state-head{display:flex;align-items:center;gap:6px}
+.badge{font-size:11px;line-height:1.6;padding:1px 7px;border-radius:4px;border:1px solid transparent;white-space:nowrap}
+.badge.info{background:var(--el-fill-color);color:var(--el-text-color-secondary)}
+.badge.primary{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
+.badge.success{background:var(--el-color-success-light-9);color:var(--el-color-success)}
+.badge.warning{background:var(--el-color-warning-light-9);color:var(--el-color-warning)}
+.badge.danger{background:var(--el-color-danger-light-9);color:var(--el-color-danger)}
+.pct{font-size:11px;color:var(--el-text-color-placeholder);font-variant-numeric:tabular-nums}
+.state-msg{font-size:11px;color:var(--el-color-danger);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell-actions{display:flex;gap:2px;flex-wrap:nowrap}
+.cell-actions :deep(.el-button){padding:2px 4px;height:22px;font-size:12px}
+.pt-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.foot-left{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--el-text-color-secondary)}
+.foot-left b{color:var(--el-text-color-primary)}
+.json{max-height:520px;overflow:auto;font-size:12px;background:var(--el-fill-color-light);padding:12px;border-radius:8px;margin:0}
+@media(max-width:1280px){.pt-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>

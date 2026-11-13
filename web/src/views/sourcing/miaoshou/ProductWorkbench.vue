@@ -5,6 +5,7 @@ import type { UploadRequestOptions } from 'element-plus';
 import {
   createMiaoshouFullItem,
   getMiaoshouCategoryRules,
+  getMiaoshouOriginOptions,
   getMiaoshouPublicDetail,
   listMiaoshouFullBoxItems,
   listMiaoshouPublicItems,
@@ -12,9 +13,11 @@ import {
   transformMiaoshouProduct,
   uploadListingImage,
   type MiaoshouFullItem,
+  type MiaoshouOriginCountry,
 } from '@/api/sourcing';
 import { appendRecord } from './ledgerStore';
 import { computePrice } from './pricing';
+import { missingLabel } from './labels';
 import type { CategoryRulePayload, SkuRow, TemuTemplate, WriteRecord } from './types';
 import ImageEditDialog from './ImageEditDialog.vue';
 import PreviewDialog from './PreviewDialog.vue';
@@ -25,8 +28,10 @@ const props = defineProps<{
   aiConfigId?: number;
   imageAiConfigId?: number;
   template: TemuTemplate | null;
+  /** 从商品处理台"查看/编辑"跳进来时，直接打开这一行 */
+  focusRow?: MiaoshouFullItem | null;
 }>();
-const emit = defineEmits<{ (event: 'wrote', record: WriteRecord): void }>();
+const emit = defineEmits<{ (event: 'wrote', record: WriteRecord): void; (event: 'back'): void }>();
 
 const PAGE_SIZE = 20;
 const source = ref<'noClaimed' | 'fullBox'>('fullBox');
@@ -89,20 +94,6 @@ const skuRows = computed<Array<{ key: string; sku: SkuRow }>>(() => {
 });
 const requiredRules = computed(() => (rules.value?.productAttributeRules ?? []).filter((rule) => rule.required));
 const missingFields = computed<string[]>(() => (Array.isArray(result.value?.missingFields) ? (result.value!.missingFields as string[]) : []));
-/** 妙手的缺项键是 `attributes.材料`、`skuMap.;Black;;.length` 这种，直接摊给用户看不懂。 */
-function missingLabel(field: string): string {
-  if (field === 'productOriginProvince') return '产地省份';
-  if (field === 'outerPackageImgUrls') return '外包装图';
-  if (field.startsWith('attributes.')) return `${field.slice('attributes.'.length)}（属性）`;
-  const sku = field.match(/^skuMap\.(.+)\.(length|width|height|weight)$/);
-  if (sku) {
-    const label: Record<string, string> = { length: '长', width: '宽', height: '高', weight: '重量' };
-    const unit = sku[2] === 'weight' ? '克' : 'cm';
-    return `SKU 规格：${label[sku[2]]}（${unit}）`;
-  }
-  if (field.startsWith('skuMap.')) return `SKU 规格：${field.replace(/^skuMap\./, '')}`;
-  return field;
-}
 const resolvedRequired = computed(() => {
   const selected = new Set<number>((result.value?.attributes ?? []).map((item: any) => Number(item.pid)));
   return requiredRules.value.filter((rule) => selected.has(rule.pid)).length;
@@ -374,14 +365,30 @@ function attributeModel(pid: number): number[] {
   return (result.value?.attributes ?? []).filter((item: any) => Number(item.pid) === pid).map((item: any) => Number(item.vid));
 }
 
-/** 产地：Temu 现行规则要求「产地为中国必须选到省份」，这里就地改并同步缺失项。 */
+/** 产地字典：国家存 ISO 两位码，省份存妙手地区 ID，都不能手填。 */
+const originCountries = ref<MiaoshouOriginCountry[]>([]);
+const originCountryCode = computed(() => String(result.value?.productOriginCountry ?? ''));
+const originProvinceOptions = computed(() => originCountries.value.find((item) => item.code === originCountryCode.value)?.provinces ?? []);
+
+async function loadOriginCountries() {
+  if (originCountries.value.length) return;
+  try {
+    originCountries.value = (await getMiaoshouOriginOptions()) ?? [];
+  } catch { /* 字典拿不到就退回手填，不阻断主流程 */ }
+}
+
+/** 产地：Temu 要求「产地为中国必须选到省份」，这里就地改并同步缺失项。 */
 function setOrigin(patch: { country?: string; province?: string }) {
   if (!result.value) return;
-  if (patch.country !== undefined) result.value.productOriginCountry = patch.country;
+  if (patch.country !== undefined) {
+    result.value.productOriginCountry = patch.country;
+    // 换国家就把省份清掉，避免留着上一个国家的地区 ID
+    if (patch.province === undefined) result.value.productOriginProvince = '';
+  }
   if (patch.province !== undefined) result.value.productOriginProvince = patch.province;
   const country = String(result.value.productOriginCountry ?? '');
   const province = String(result.value.productOriginProvince ?? '').trim();
-  const needsProvince = /中国|china/i.test(country) && !province;
+  const needsProvince = /中国|china|^cn$/i.test(country) && !province;
   const rest = (result.value.missingFields ?? []).filter((field: string) => field !== 'productOriginProvince');
   result.value.missingFields = needsProvince ? [...rest, 'productOriginProvince'] : rest;
 }
@@ -505,7 +512,11 @@ function openPreview() {
 }
 
 watch(() => props.template?.id, () => { if (result.value) applyTemplatePrice(false); });
-onMounted(() => { void loadItems(); });
+onMounted(() => {
+  void loadOriginCountries();
+  if (props.focusRow) void chooseItem(props.focusRow);
+  void loadItems();
+});
 defineExpose({
   loadItems,
   /** 写入记录「重写」：把历史提交的商品数据装回工作台继续改。 */
@@ -579,6 +590,10 @@ defineExpose({
     </section>
 
     <section class="pw-edit">
+      <div class="editor-bar">
+        <el-button text size="small" @click="emit('back')">← 返回商品处理</el-button>
+        <span class="hint">单商品精细编辑：核对属性、SKU、图片后再写入</span>
+      </div>
       <el-empty v-if="!activeRow" description="左侧选一个采集商品，或先上传图片以图建品">
         <el-upload :show-file-list="false" :http-request="uploadRequest" accept="image/png,image/jpeg,image/webp">
           <el-button type="primary">上传图片建品</el-button>
@@ -716,31 +731,34 @@ defineExpose({
               <div class="card-head"><h4>产地</h4><span class="hint">产地为中国必须填省份</span></div>
               <div class="origin-row">
                 <el-select
-                  :model-value="String(result?.productOriginCountry ?? '')"
+                  :model-value="originCountryCode"
                   size="small"
+                  filterable
                   placeholder="国家/地区"
                   :disabled="!result"
                   @update:model-value="(value: any) => setOrigin({ country: value })"
                 >
-                  <el-option label="中国大陆" value="中国大陆" />
-                  <el-option label="中国香港" value="中国香港" />
-                  <el-option label="中国台湾" value="中国台湾" />
-                  <el-option label="美国" value="美国" />
-                  <el-option label="越南" value="越南" />
+                  <el-option v-for="country in originCountries" :key="country.code" :label="country.name" :value="country.code" />
+                  <el-option v-if="!originCountries.length && originCountryCode" :label="originCountryCode" :value="originCountryCode" />
                 </el-select>
-                <el-input
+                <el-select
                   :model-value="String(result?.productOriginProvince ?? '')"
                   size="small"
-                  placeholder="省份，例如 广东省"
-                  :disabled="!result"
-                  @update:model-value="(value: string) => setOrigin({ province: value })"
-                />
+                  filterable
+                  clearable
+                  placeholder="省份"
+                  :disabled="!result || !originProvinceOptions.length"
+                  @update:model-value="(value: any) => setOrigin({ province: value ?? '' })"
+                >
+                  <el-option v-for="province in originProvinceOptions" :key="province.code" :label="province.name" :value="province.code" />
+                </el-select>
               </div>
             </div>
 
             <div class="card">
               <div class="card-head"><h4>缺失项</h4><span class="hint">补齐后才允许写入</span></div>
-              <div v-if="missingFields.length" class="missing-list">
+              <div v-if="!result" class="hint">先做一次 AI 转换，缺项会列在这里。</div>
+              <div v-else-if="missingFields.length" class="missing-list">
                 <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
               </div>
               <div v-else class="hint ok">没有缺失项</div>
@@ -813,6 +831,8 @@ defineExpose({
 .row-meta{font-size:11px;color:var(--el-text-color-placeholder);margin-top:4px}
 .list-foot{padding:8px;border-top:1px solid var(--el-border-color-lighter);display:flex;justify-content:center}
 .pw-edit{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.editor-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;border-bottom:1px solid var(--el-border-color-lighter);background:var(--el-fill-color-lighter)}
+.editor-bar :deep(.el-button){padding:0 4px;height:22px}
 .edit-head{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid var(--el-border-color-lighter)}
 .edit-title h3{margin:0;font-size:14px;line-height:1.4}
 .tags{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}

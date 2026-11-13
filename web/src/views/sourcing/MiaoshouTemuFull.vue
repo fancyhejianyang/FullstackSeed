@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { getMiaoshouConnection, listMiaoshouShops } from '@/api/sourcing';
+import { getMiaoshouConnection, listMiaoshouShops, type MiaoshouFullItem } from '@/api/sourcing';
 import AiTemplatePanel from './miaoshou/AiTemplatePanel.vue';
+import AutomationDrawer from './miaoshou/AutomationDrawer.vue';
+import ImageBuild from './miaoshou/ImageBuild.vue';
+import ProductTable from './miaoshou/ProductTable.vue';
 import ProductWorkbench from './miaoshou/ProductWorkbench.vue';
 import WriteRecordsPanel from './miaoshou/WriteRecordsPanel.vue';
 import {
@@ -15,52 +18,71 @@ import {
   readCachedActiveId,
   readCachedTemplates,
   saveSettings,
+  type WorkbenchSettings,
 } from './miaoshou/templateStore';
 import type { TemuTemplate, WriteRecord } from './miaoshou/types';
 
-const view = ref<'work' | 'template' | 'records'>('work');
+type ViewKey = 'table' | 'image' | 'template' | 'records' | 'editor';
+
+const view = ref<ViewKey>('table');
 const configured = ref(false);
 const shops = ref<Array<{ shopId: number; shopNick?: string; platformShopName?: string; siteName?: string; site?: string }>>([]);
-const shopId = ref<number>();
 const aiConfigId = ref<number>();
 const imageAiConfigId = ref<number>();
-/** 先渲染本地缓存，接口回来后再覆盖，避免首屏空模板。 */
+const settings = ref<WorkbenchSettings>(loadSettings());
+const settingsVisible = ref(false);
+const noticeVisible = ref(true);
 const templates = ref<TemuTemplate[]>(readCachedTemplates());
 const activeTemplateId = ref(readCachedActiveId() || templates.value[0]?.id || '');
 const templateSyncing = ref(false);
 const recordsTicket = ref(0);
 const recordDetail = ref<WriteRecord | null>(null);
 const recordVisible = ref(false);
+const editorRow = ref<MiaoshouFullItem | null>(null);
 const workRef = ref<InstanceType<typeof ProductWorkbench> | null>(null);
+const tableRef = ref<InstanceType<typeof ProductTable> | null>(null);
 
+const shopId = computed(() => settings.value.shopId);
 const activeTemplate = computed(() => templates.value.find((item) => item.id === activeTemplateId.value) ?? templates.value[0] ?? null);
+const activeShop = computed(() => shops.value.find((shop) => Number(shop.shopId) === Number(shopId.value)) ?? null);
+const shopLabel = computed(() => activeShop.value?.platformShopName || activeShop.value?.shopNick || '未选择店铺');
 const navItems = [
-  { key: 'work', label: '商品处理', hint: '采集 → AI 转换 → 写入' },
-  { key: 'template', label: 'AI 模板', hint: '类目 / 价格 / 提示词' },
+  { key: 'table', label: '商品处理', hint: '采集 → AI → 写入' },
+  { key: 'image', label: '以图建品', hint: '上传图片直接生成' },
+  { key: 'template', label: '智能模板', hint: '类目 / 价格 / 提示词' },
   { key: 'records', label: '写入记录', hint: '状态与重写' },
+  { key: 'settings', label: '系统设置', hint: 'AI 配置 / 自动化' },
 ] as const;
 
 function resultData(response: any): any { return response?.data?.data ?? response?.data ?? response; }
+
+function navTo(key: string) {
+  if (key === 'settings') { settingsVisible.value = true; return; }
+  view.value = key as ViewKey;
+}
+
+function navActive(key: string): boolean {
+  if (key === 'table') return view.value === 'table' || view.value === 'editor';
+  return view.value === key;
+}
 
 async function loadShops() {
   try {
     const data = resultData(await listMiaoshouShops());
     shops.value = data?.shopList ?? [];
-    if (!shopId.value && shops.value.length === 1) shopId.value = shops.value[0].shopId;
+    if (!settings.value.shopId && shops.value.length === 1) settings.value = { ...settings.value, shopId: shops.value[0].shopId };
   } catch (error) {
     const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     ElMessage.error({ message: message || '获取妙手店铺失败', grouping: true });
   }
 }
 
-/** 模板编辑很密集（改个价格系数就触发），落库做 600ms 防抖，只提交最后一次。 */
+/** 模板编辑很密集，落库做 600ms 防抖，只提交最后一次。 */
 let saveTimer: number | undefined;
 function persistTemplates() {
   cacheTemplates(templates.value, activeTemplateId.value);
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => {
-    void flushTemplates();
-  }, 600);
+  saveTimer = window.setTimeout(() => { void flushTemplates(); }, 600);
 }
 
 async function flushTemplates() {
@@ -75,13 +97,14 @@ async function flushTemplates() {
   }
 }
 
-function createBlankTemplate() {
+function createBlankTemplate(group = '通用模板') {
   const template = createTemplate(`模板 ${templates.value.length + 1}`);
+  template.groupName = group;
   templates.value = [...templates.value, template];
   activeTemplateId.value = template.id;
   persistTemplates();
   view.value = 'template';
-  ElMessage.success('已新建模板，在左侧绑定妙手类目');
+  ElMessage.success(`已在「${group}」新建模板，先绑定类目`);
 }
 
 function removeTemplate(id: string) {
@@ -90,9 +113,26 @@ function removeTemplate(id: string) {
   persistTemplates();
 }
 
-function onWrote(record: WriteRecord) {
+function onWrote() {
   recordsTicket.value += 1;
-  if (record.status === 'failed') view.value = 'records';
+}
+
+function openEditor(row: MiaoshouFullItem) {
+  editorRow.value = row;
+  view.value = 'editor';
+}
+
+function backToList() {
+  view.value = 'table';
+  editorRow.value = null;
+  void nextTick(() => tableRef.value?.loadItems());
+}
+
+function saveWorkbenchSettings(next: WorkbenchSettings) {
+  settings.value = next;
+  saveSettings(next);
+  aiConfigId.value = next.aiConfigId;
+  imageAiConfigId.value = next.imageAiConfigId;
 }
 
 function viewRecord(record: WriteRecord) {
@@ -108,7 +148,8 @@ function publishText(record: WriteRecord) {
 
 async function rewriteRecord(record: WriteRecord) {
   if (!record.payload) { ElMessage.warning('这条记录没有保存商品数据，无法重写'); return; }
-  view.value = 'work';
+  editorRow.value = null;
+  view.value = 'editor';
   await nextTick();
   workRef.value?.loadFromPayload(record.payload as Record<string, any>);
   ElMessage.success('已载入该商品数据，核对后可直接写入');
@@ -117,9 +158,11 @@ async function rewriteRecord(record: WriteRecord) {
 /** 服务端模板回灌期间不要把刚拉下来的数据再写回去。 */
 let hydrating = false;
 
-watch([aiConfigId, imageAiConfigId, shopId], () => {
-  saveSettings({ aiConfigId: aiConfigId.value, imageAiConfigId: imageAiConfigId.value, shopId: shopId.value });
-});
+watch(settings, (value) => {
+  saveSettings(value);
+  aiConfigId.value = value.aiConfigId;
+  imageAiConfigId.value = value.imageAiConfigId;
+}, { deep: true });
 watch(templates, () => { if (!hydrating) persistTemplates(); }, { deep: true });
 watch(activeTemplateId, (value) => {
   if (!value || hydrating) return;
@@ -137,16 +180,13 @@ async function loadTemplatesFromServer() {
     const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     ElMessage.error({ message: message || '读取服务端模板失败，先用本机缓存继续', grouping: true });
   } finally {
-    // 等 watch 触发完这一轮的深度比较再解除，避免把刚拉下来的数据又写回去
     window.setTimeout(() => { hydrating = false; }, 0);
   }
 }
 
 onMounted(async () => {
-  const settings = loadSettings();
-  aiConfigId.value = settings.aiConfigId;
-  imageAiConfigId.value = settings.imageAiConfigId;
-  shopId.value = settings.shopId;
+  aiConfigId.value = settings.value.aiConfigId;
+  imageAiConfigId.value = settings.value.imageAiConfigId;
   await loadTemplatesFromServer();
   try {
     configured.value = Boolean((await getMiaoshouConnection()).configured);
@@ -159,7 +199,7 @@ onMounted(async () => {
   <div class="shell">
     <aside class="side">
       <div class="brand">
-        <div class="brand-title">Temu 一键上架</div>
+        <div class="brand-title">Temu 上架工作台</div>
         <div class="brand-sub">妙手版 · 采集 → AI → 写入</div>
       </div>
       <nav class="nav">
@@ -167,8 +207,8 @@ onMounted(async () => {
           v-for="item in navItems"
           :key="item.key"
           class="nav-item"
-          :class="{ active: view === item.key }"
-          @click="view = item.key as any"
+          :class="{ active: navActive(item.key) }"
+          @click="navTo(item.key)"
         >
           <span class="nav-label">{{ item.label }}</span>
           <span class="nav-hint">{{ item.hint }}</span>
@@ -177,15 +217,35 @@ onMounted(async () => {
       <div class="side-foot">
         <div class="side-field">
           <label>内容创作 AI 配置</label>
-          <el-input-number v-model="aiConfigId" :min="1" :controls="false" size="small" placeholder="配置 ID" />
+          <el-input-number
+            :model-value="settings.aiConfigId"
+            :min="1"
+            :controls="false"
+            size="small"
+            placeholder="配置 ID"
+            @update:model-value="(value: any) => settings = { ...settings, aiConfigId: value }"
+          />
         </div>
         <div class="side-field">
           <label>图片生成 AI 配置</label>
-          <el-input-number v-model="imageAiConfigId" :min="1" :controls="false" size="small" placeholder="配置 ID" />
+          <el-input-number
+            :model-value="settings.imageAiConfigId"
+            :min="1"
+            :controls="false"
+            size="small"
+            placeholder="配置 ID"
+            @update:model-value="(value: any) => settings = { ...settings, imageAiConfigId: value }"
+          />
         </div>
         <div class="side-field">
           <label>写入店铺</label>
-          <el-select v-model="shopId" size="small" filterable placeholder="选择 Temu 全托店铺">
+          <el-select
+            :model-value="settings.shopId"
+            size="small"
+            filterable
+            placeholder="选择妙手店铺"
+            @update:model-value="(value: any) => settings = { ...settings, shopId: value }"
+          >
             <el-option
               v-for="shop in shops"
               :key="shop.shopId"
@@ -209,8 +269,27 @@ onMounted(async () => {
         title="妙手 API 未配置"
         description="在 server/.env 配置 MIAOSHOU_APP_KEY 与 MIAOSHOU_APP_SECRET 后重启后端。"
       />
+
+      <div v-if="noticeVisible" class="notice">
+        <span class="notice-tag">提示</span>
+        <span class="notice-text">商品处理台支持批量 AI 转换、批量补图与批量写入；处理中可随时取消，已完成的结果只在当前页面有效（刷新需重新生成）。</span>
+        <el-button text size="small" @click="noticeVisible = false">收起</el-button>
+      </div>
+
+      <div class="status-bar">
+        <span class="dot" :class="{ off: !configured }" />
+        <span>妙手 Temu {{ settings.publishMode || '全托' }}{{ shopLabel }}</span>
+        <span class="sep">·</span>
+        <span>模板：{{ activeTemplate?.name || '未选择' }}</span>
+        <span class="sep">·</span>
+        <span :class="{ warn: !settings.aiConfigId }">内容 AI：{{ settings.aiConfigId ? `#${settings.aiConfigId}` : '未配置' }}</span>
+        <span class="sep">·</span>
+        <span :class="{ warn: !settings.imageAiConfigId }">图片 AI：{{ settings.imageAiConfigId ? `#${settings.imageAiConfigId}` : '未配置' }}</span>
+        <el-button text size="small" type="primary" class="status-action" @click="settingsVisible = true">上架与自动化设置</el-button>
+      </div>
+
       <AiTemplatePanel
-        v-else-if="view === 'template'"
+        v-if="view === 'template'"
         :templates="templates"
         :active-id="activeTemplateId"
         @update:active-id="activeTemplateId = $event"
@@ -225,16 +304,52 @@ onMounted(async () => {
         @rewrite="rewriteRecord"
       />
       <ProductWorkbench
-        v-else
+        v-else-if="view === 'editor'"
         ref="workRef"
         :shop-id="shopId"
         :shops="shops"
-        :ai-config-id="aiConfigId"
-        :image-ai-config-id="imageAiConfigId"
+        :ai-config-id="settings.aiConfigId"
+        :image-ai-config-id="settings.imageAiConfigId"
         :template="activeTemplate"
+        :focus-row="editorRow"
         @wrote="onWrote"
+        @back="backToList"
+      />
+      <ImageBuild
+        v-else-if="view === 'image'"
+        :shop-id="shopId"
+        :shops="shops"
+        :ai-config-id="settings.aiConfigId"
+        :template="activeTemplate"
+        :settings="settings"
+        @wrote="onWrote"
+        @records="view = 'records'"
+      />
+      <ProductTable
+        v-else
+        ref="tableRef"
+        :shop-id="shopId"
+        :shops="shops"
+        :ai-config-id="settings.aiConfigId"
+        :image-ai-config-id="settings.imageAiConfigId"
+        :template="activeTemplate"
+        :settings="settings"
+        @wrote="onWrote"
+        @edit="openEditor"
+        @settings="settingsVisible = true"
+        @records="view = 'records'"
       />
     </main>
+
+    <AutomationDrawer
+      v-model="settingsVisible"
+      :settings="settings"
+      :shops="shops"
+      :ai-config-id="settings.aiConfigId"
+      :image-ai-config-id="settings.imageAiConfigId"
+      @save="saveWorkbenchSettings"
+      @records="settingsVisible = false; view = 'records'"
+    />
 
     <el-dialog v-model="recordVisible" title="写入记录详情" width="760px" append-to-body>
       <div v-if="recordDetail" class="record-detail">
@@ -244,7 +359,6 @@ onMounted(async () => {
         <div v-if="recordDetail.detailId" class="record-row"><span>采集箱明细 ID</span><b>{{ recordDetail.detailId }}</b></div>
         <div class="record-row"><span>写入目标</span><b>{{ recordDetail.target }}</b></div>
         <div class="record-row"><span>类目</span><b>{{ recordDetail.cid || '—' }}</b></div>
-        <div class="record-row"><span>图片</span><b>生成 {{ recordDetail.generatedImages }} / 采集 {{ recordDetail.collectedImages }}</b></div>
         <div v-if="recordDetail.message" class="record-row"><span>失败原因</span><b class="bad">{{ recordDetail.message }}</b></div>
         <pre v-if="recordDetail.payload" class="json">{{ JSON.stringify(recordDetail.payload, null, 2) }}</pre>
       </div>
@@ -270,10 +384,20 @@ onMounted(async () => {
 .side-foot{margin-top:auto;padding:12px;border-top:1px solid var(--el-border-color-lighter);display:flex;flex-direction:column;gap:10px}
 .side-field{display:flex;flex-direction:column;gap:4px}
 .side-field label{font-size:11px;color:var(--el-text-color-secondary)}
+.side-field :deep(.el-input-number){width:100%}
 .status{font-size:11px;color:var(--el-color-success)}
 .status.off{color:var(--el-color-warning)}
 .syncing{color:var(--el-text-color-secondary)}
-.main{min-width:0;min-height:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.main{min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.notice{display:flex;align-items:center;gap:8px;font-size:12px;background:var(--el-color-primary-light-9);border:1px solid var(--el-color-primary-light-7);border-radius:8px;padding:6px 10px}
+.notice-tag{font-size:11px;background:var(--el-color-primary);color:#fff;border-radius:4px;padding:1px 6px;flex:none}
+.notice-text{color:var(--el-color-primary);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status-bar{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--el-text-color-secondary);padding:0 2px}
+.status-bar .dot{width:6px;height:6px;border-radius:50%;background:var(--el-color-success);flex:none}
+.status-bar .dot.off{background:var(--el-color-warning)}
+.status-bar .sep{color:var(--el-border-color)}
+.status-bar .warn{color:var(--el-color-warning)}
+.status-action{margin-left:auto;padding:0 4px;height:22px}
 .record-detail{display:flex;flex-direction:column;gap:8px}
 .record-row{display:flex;justify-content:space-between;gap:12px;font-size:13px}
 .record-row span{color:var(--el-text-color-secondary);flex:none}

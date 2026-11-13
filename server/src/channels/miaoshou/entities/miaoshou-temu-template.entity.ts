@@ -47,6 +47,25 @@ export class MiaoshouTemuTemplate {
   @Column({ type: 'text', nullable: true })
   packageNote: string | null;
 
+  /** 说明书模板：随商品一起给模型的口径说明（材质禁忌、合规提示等） */
+  @Column({ type: 'text', nullable: true })
+  manualNote: string | null;
+
+  /** 左侧模板分组：通用模板 / 饰品配件 / 玩具礼品 / 服饰箱包 / 自定义模板 */
+  @Column({ type: 'varchar', length: 40, default: '通用模板' })
+  groupName: string;
+
+  /**
+   * 已绑定的常用类目：`[{ cid, name, path }]`。
+   * 一个模板可以挂多个类目（同款商品跨几个叶子类目），生成时按商品实际类目匹配。
+   */
+  @Column({ type: 'json', nullable: true })
+  boundCategories: Array<{ cid: string; name: string; path?: string }> | null;
+
+  /** 轮播图提示词：`[{ ratio, prompt }]`，按第 1 张、第 2 张…的顺序生成 */
+  @Column({ type: 'json', nullable: true })
+  carouselPrompts: Array<{ ratio: string; prompt: string }> | null;
+
   @Column({ type: 'json', nullable: true })
   pricing: Record<string, unknown> | null;
 
