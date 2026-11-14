@@ -6,7 +6,6 @@ import Button from "@/components/Button.vue";
 import Input from "@/components/Input.vue";
 import Select from "@/components/Select.vue";
 import UploadImage from "@/components/UploadImage.vue";
-import type { UploadRequestOptions } from "@/api/upload";
 import { useUserStore } from "@/stores/user";
 import { formatDateTime } from "@/utils/format";
 import { getPermissionActionColor } from "@/utils/permission";
@@ -36,7 +35,9 @@ import {
 import AgentMessageList from "./components/AgentMessageList.vue";
 import AgentDebugPanel from "./components/AgentDebugPanel.vue";
 import { agentProgressText, createAgentProgressPoller } from "./agentProgress";
-import { clipboardImages, imageUploadError } from "./agentClipboard";
+import AgentSidebar from "./components/AgentSidebar.vue";
+import AgentPendingQueue from "./components/AgentPendingQueue.vue";
+import { useAgentMedia } from "./use-agent-media";
 
 interface AgentPromptSuggestion {
   kind: "chat" | "query" | "write";
@@ -74,16 +75,7 @@ const activeSession = ref<AgentSessionDetail | null>(null);
 const products = ref<ProductOption[]>([]);
 const sessionKeyword = ref("");
 const inputText = ref("");
-const showImagePicker = ref(false);
-const uploadBusy = ref(false);
-const imagePickerRef = ref<InstanceType<typeof UploadImage>>();
-let imageUploadController: AbortController | undefined;
-let mediaContextVersion = 0;
-let preparingMedia = false;
 let preparingSend = false;
-const attachedImage = ref<AgentImageReference | null>(null);
-const imagePreview = ref<string | null>("");
-let previewObjectUrl = "";
 const loadingSessions = ref(false);
 const loadingDetail = ref(false);
 const loadingOlderMessages = ref(false);
@@ -120,133 +112,48 @@ const confirmationKeys = new Map<number, string>();
 const currentApp = computed(() =>
   apps.value.find((item) => item.id === Number(selectedAgentId.value)),
 );
-const mediaHint = computed(() =>
-  uploadBusy.value
-    ? "正在上传图片…"
-    : [
-        currentApp.value?.mediaCapabilities?.vision
-          ? "可直接粘贴一张图片（PNG / JPEG / WebP，≤ 5 MB）"
-          : "",
-        currentApp.value?.mediaCapabilities?.imageGeneration
-          ? "描述生图需求即可生成，可能产生费用，不自动重试"
-          : "",
-      ]
-        .filter(Boolean)
-        .join("；"),
+
+const {
+  showImagePicker,
+  uploadBusy,
+  imagePickerRef,
+  attachedImage,
+  imagePreview,
+  mediaHint,
+  clearImage,
+  resetInput: mediaReset,
+  openImagePicker,
+  uploadImage,
+  pasteImage,
+  getContextVersion,
+  isPreparingMedia,
+} = useAgentMedia({
+  debug: props.debug,
+  currentApp,
+  selectedAgentId,
+  activeSession,
+  actionBusy,
+  debugBusy,
+  ensureSession,
+  isPreparingSend: () => preparingSend,
+  isDisposed: () => disposed,
+});
+
+/** 智能体选择 / 新建会话按钮共用的禁用条件 */
+const controlsDisabled = computed(
+  () =>
+    hasPendingMessages.value ||
+    actionBusy.value ||
+    uploadBusy.value ||
+    switchingAgent.value ||
+    debugBusy.value,
 );
-function clearImage() {
-  if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
-  previewObjectUrl = "";
-  imagePreview.value = "";
-  attachedImage.value = null;
-  showImagePicker.value = false;
-}
+
 function resetMediaInput() {
-  mediaContextVersion += 1;
-  preparingMedia = false;
   preparingSend = false;
   loadingDetail.value = false;
   loadingSessions.value = false;
-  imageUploadController?.abort();
-  imagePickerRef.value?.reset();
-  clearImage();
-}
-async function openImagePicker() {
-  if (preparingMedia || preparingSend || uploadBusy.value || actionBusy.value || debugBusy.value) return;
-  if (showImagePicker.value) {
-    showImagePicker.value = false;
-    return;
-  }
-  const context = mediaContextVersion;
-  const agentId = selectedAgentId.value;
-  preparingMedia = true;
-  try {
-    await ensureSession();
-    if (!disposed && context === mediaContextVersion && agentId === selectedAgentId.value) showImagePicker.value = true;
-  } catch { /* 请求层保留创建会话失败反馈。 */ }
-  finally { if (context === mediaContextVersion) preparingMedia = false; }
-}
-async function uploadImage(file: File, options?: UploadRequestOptions) {
-  const error = imageUploadError(file);
-  if (error) {
-    throw new Error(error);
-  }
-  if (uploadBusy.value || actionBusy.value || debugBusy.value)
-    throw new Error("请等待当前上传完成");
-  if (!currentApp.value?.mediaCapabilities?.vision)
-    throw new Error("当前 Agent 未配置图片识别模型");
-  const context = mediaContextVersion;
-  const agentId = selectedAgentId.value;
-  const sessionId = activeSession.value?.id ?? (props.debug ? await ensureSession() : undefined);
-  if (context !== mediaContextVersion || agentId !== selectedAgentId.value || disposed) throw new DOMException("会话已切换", "AbortError");
-  if (!sessionId) throw new Error("请先创建会话");
-  const controller = new AbortController();
-  imageUploadController = controller;
-  const cancel = () => controller.abort();
-  options?.signal?.addEventListener("abort", cancel, { once: true });
-  if (options?.signal?.aborted) cancel();
-  uploadBusy.value = true;
-  try {
-    controller.signal.throwIfAborted();
-    const image = await uploadAgentImage(sessionId, file, {
-      ...options,
-      signal: controller.signal,
-    });
-    controller.signal.throwIfAborted();
-    if (disposed || context !== mediaContextVersion || activeSession.value?.id !== sessionId)
-      throw new Error("会话已切换，请重新上传图片");
-    clearImage();
-    attachedImage.value = image;
-    previewObjectUrl = URL.createObjectURL(file);
-    return {
-      url: previewObjectUrl,
-      fileName: String(image.id),
-      originalName: file.name,
-      mimeType: image.mimeType,
-      size: image.size,
-    };
-  } finally {
-    options?.signal?.removeEventListener("abort", cancel);
-    if (imageUploadController === controller) {
-      uploadBusy.value = false;
-      imageUploadController = undefined;
-    }
-  }
-}
-async function pasteImage(event: ClipboardEvent) {
-  const images = clipboardImages(event.clipboardData);
-  if (!images.length) return; // 普通文本粘贴保持原行为；混合图文也保留原生文字粘贴。
-  if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
-  if (images.length > 1) {
-    ElMessage.warning("每条消息支持一张图片，请逐张粘贴");
-    return;
-  }
-  if (preparingMedia || preparingSend || uploadBusy.value || actionBusy.value || debugBusy.value) {
-    ElMessage.warning("请等待当前动作完成后再粘贴图片");
-    return;
-  }
-  if (!currentApp.value?.mediaCapabilities?.vision) {
-    ElMessage.warning("请先在 Agent 应用中配置当前账号的图片识别模型");
-    return;
-  }
-  if (attachedImage.value) {
-    ElMessage.warning("已有待发送图片，请先移除再粘贴，避免覆盖附件");
-    return;
-  }
-  const context = mediaContextVersion;
-  const agentId = selectedAgentId.value;
-  preparingMedia = true;
-  try {
-    await ensureSession();
-    if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value) return;
-    const result = await uploadImage(images[0]!, { silentError: true });
-    if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value) return;
-    imagePreview.value = result.url;
-  } catch (error) {
-    if ((error as { name?: string }).name !== "AbortError" && (error as { code?: string }).code !== "ERR_CANCELED") {
-      ElMessage.warning(error instanceof Error ? error.message : "图片上传失败，请重试");
-    }
-  } finally { if (context === mediaContextVersion) preparingMedia = false; }
+  mediaReset();
 }
 const agentOptions = computed(() =>
   apps.value.map((item) => ({ value: String(item.id), text: item.name })),
@@ -391,7 +298,7 @@ async function loadSessions() {
     return;
   }
   const agentId = selectedAgentId.value;
-  const context = mediaContextVersion;
+  const context = getContextVersion();
   loadingSessions.value = true;
   try {
     const result = await getAgentSessions({
@@ -400,20 +307,20 @@ async function loadSessions() {
       agentAppId: Number(agentId),
       keyword: sessionKeyword.value.trim() || undefined,
     });
-    if (!disposed && agentId === selectedAgentId.value && context === mediaContextVersion) sessions.value = result.list;
+    if (!disposed && agentId === selectedAgentId.value && context === getContextVersion()) sessions.value = result.list;
   } finally {
-    if (agentId === selectedAgentId.value && context === mediaContextVersion) loadingSessions.value = false;
+    if (agentId === selectedAgentId.value && context === getContextVersion()) loadingSessions.value = false;
   }
 }
 
 async function loadSession(id: number, silent = false) {
   const version = ++requestVersion;
   const agentId = selectedAgentId.value;
-  const context = mediaContextVersion;
+  const context = getContextVersion();
   if (!silent) loadingDetail.value = true;
   try {
     const detail = await getAgentSession(id);
-    if (disposed || version !== requestVersion || agentId !== selectedAgentId.value || context !== mediaContextVersion) return;
+    if (disposed || version !== requestVersion || agentId !== selectedAgentId.value || context !== getContextVersion()) return;
     activeSession.value = detail;
   } finally {
     if (!silent && version === requestVersion) loadingDetail.value = false;
@@ -451,7 +358,7 @@ async function loadOlderMessages() {
 }
 
 async function newSession() {
-  if (preparingMedia || preparingSend) return;
+  if (isPreparingMedia() || preparingSend) return;
   await createSessionForInput(false);
 }
 async function createSessionForInput(preserveMediaInput: boolean) {
@@ -459,7 +366,7 @@ async function createSessionForInput(preserveMediaInput: boolean) {
   if (!preserveMediaInput) resetMediaInput();
   if (!selectedAgentId.value) return;
   const agentId = selectedAgentId.value;
-  const context = mediaContextVersion;
+  const context = getContextVersion();
   requestVersion += 1;
   loadingDetail.value = true;
   try {
@@ -469,12 +376,12 @@ async function createSessionForInput(preserveMediaInput: boolean) {
         ? { title: `调试 · ${currentApp.value?.name || "Agent"}` }
         : {}),
     });
-    if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value) return;
+    if (disposed || context !== getContextVersion() || agentId !== selectedAgentId.value) return;
     await loadSessions();
-    if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value) return;
+    if (disposed || context !== getContextVersion() || agentId !== selectedAgentId.value) return;
     await loadSession(session.id);
   } finally {
-    if (context === mediaContextVersion && agentId === selectedAgentId.value) loadingDetail.value = false;
+    if (context === getContextVersion() && agentId === selectedAgentId.value) loadingDetail.value = false;
   }
 }
 
@@ -570,16 +477,16 @@ function makeKey() {
 async function ensureSession() {
   if (activeSession.value) return activeSession.value.id;
   const agentId = selectedAgentId.value;
-  const context = mediaContextVersion;
+  const context = getContextVersion();
   await createSessionForInput(true);
-  if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value) throw new DOMException("会话已切换", "AbortError");
+  if (disposed || context !== getContextVersion() || agentId !== selectedAgentId.value) throw new DOMException("会话已切换", "AbortError");
   const createdSession = activeSession.value as AgentSessionDetail | null;
   if (!createdSession) throw new Error("无法创建 Agent 会话");
   return createdSession.id;
 }
 
 async function send() {
-  if (preparingMedia || preparingSend) return;
+  if (isPreparingMedia() || preparingSend) return;
   const imageStatus = imagePickerRef.value?.validate();
   if (typeof imageStatus === "string") {
     ElMessage.warning(imageStatus);
@@ -597,7 +504,7 @@ async function send() {
   )
     return;
   let sessionId: number;
-  const context = mediaContextVersion;
+  const context = getContextVersion();
   const agentId = selectedAgentId.value;
   preparingSend = true;
   try {
@@ -605,9 +512,9 @@ async function send() {
   } catch {
     return;
   } finally {
-    if (context === mediaContextVersion) preparingSend = false;
+    if (context === getContextVersion()) preparingSend = false;
   }
-  if (disposed || context !== mediaContextVersion || agentId !== selectedAgentId.value || activeSession.value?.id !== sessionId) return;
+  if (disposed || context !== getContextVersion() || agentId !== selectedAgentId.value || activeSession.value?.id !== sessionId) return;
   const clientMessageId = makeKey();
   const requestId = `message:${sessionId}:${clientMessageId}`;
   const textModel =
@@ -736,11 +643,6 @@ function retryPendingMessage(clientMessageId: string) {
   item.status = "queued";
   item.errorMessage = undefined;
   void processMessageQueue();
-}
-
-function pendingStatusText(status: PendingMessageStatus) {
-  if (status === "failed") return "发送失败";
-  return "待发送";
 }
 
 async function stopCurrent() {
@@ -891,92 +793,26 @@ onUnmounted(() => {
         class="agent-workspace__sidebar"
         v-loading="loadingSessions || switchingAgent"
       >
-        <div class="agent-workspace__agent-picker">
-          <div class="agent-workspace__avatar is-sidebar">
-            {{ currentAppInitial }}
-          </div>
-          <div class="agent-workspace__agent-select">
-            <span>当前智能体</span>
-            <Select
-              v-model="selectedAgentId"
-              class="agent-workspace__selector"
-              :options="agentOptions"
-              :clearable="false"
-              :filterable="false"
-              :disabled="
-                hasPendingMessages ||
-                actionBusy ||
-                uploadBusy ||
-                switchingAgent ||
-                debugBusy
-              "
-              @change="switchAgent"
-            />
-            <small :title="currentApp?.responsibility">
-              {{ currentApp?.responsibility }}
-            </small>
-          </div>
-        </div>
-
-        <div class="agent-workspace__session-actions">
-          <Button
-            class="agent-workspace__new-chat"
-            type="primary"
-            icon="Plus"
-            :disabled="
-              hasPendingMessages ||
-              actionBusy ||
-              uploadBusy ||
-              switchingAgent ||
-              debugBusy
-            "
-            @click="newSession"
-            >{{ debug ? "新建调试会话" : "开启新对话" }}</Button
-          >
-          <Input
-            v-if="!debug"
-            v-model="sessionKeyword"
-            mode="search"
-            placeholder="搜索历史对话"
-            :disabled="switchingAgent"
-            @search="loadSessions"
-          />
-        </div>
-
-        <AgentDebugPanel
-          v-if="debug && currentApp"
-          :app="currentApp"
+        <AgentSidebar
+          v-model:selected-agent-id="selectedAgentId"
+          v-model:session-keyword="sessionKeyword"
+          :debug="debug"
+          :current-app="currentApp"
+          :current-app-initial="currentAppInitial"
+          :agent-options="agentOptions"
+          :controls-disabled="controlsDisabled"
+          :search-disabled="switchingAgent"
+          :sessions="sessions"
+          :active-session-id="activeSession?.id ?? null"
+          :debug-revision="debugRevision"
+          :debug-panel-busy="hasPendingMessages || actionBusy || uploadBusy || debugBusy"
           :executions="activeSession?.executions || []"
-          :revision="debugRevision"
-          :busy="hasPendingMessages || actionBusy || uploadBusy || debugBusy"
-          @refresh="refreshDebugConfiguration"
+          @switch-agent="switchAgent"
+          @new-session="newSession"
+          @search="loadSessions"
+          @select-session="selectSession"
+          @refresh-debug="refreshDebugConfiguration"
         />
-        <div v-if="!debug" class="agent-workspace__history-title">
-          <span>最近对话</span>
-          <span>{{ sessions.length }}</span>
-        </div>
-        <div v-if="!debug" class="agent-workspace__sessions">
-          <button
-            v-for="session in sessions"
-            :key="session.id"
-            class="agent-workspace__session"
-            :class="{ 'is-active': activeSession?.id === session.id }"
-            type="button"
-            @click="selectSession(session)"
-          >
-            <el-icon class="agent-workspace__session-icon">
-              <ChatDotRound />
-            </el-icon>
-            <span class="agent-workspace__session-content">
-              <strong>{{ session.title }}</strong>
-              <span>{{ session.lastMessage || "开始一段新的对话" }}</span>
-              <time>{{ formatDateTime(session.updatedAt) }}</time>
-            </span>
-          </button>
-          <div v-if="!sessions.length" class="agent-workspace__history-empty">
-            暂无历史对话
-          </div>
-        </div>
       </aside>
 
       <section class="agent-workspace__main" v-loading="loadingDetail">
@@ -1050,46 +886,11 @@ onUnmounted(() => {
               :upload-request="uploadImage"
               @remove="clearImage"
             />
-            <div
-              v-if="composerPendingMessages.length"
-              class="agent-workspace__queue"
-            >
-              <div
-                v-for="item in composerPendingMessages"
-                :key="item.clientMessageId"
-                class="agent-workspace__queue-item"
-                :class="`is-${item.status}`"
-              >
-                <span class="agent-workspace__queue-status">
-                  {{ pendingStatusText(item.status) }}
-                </span>
-                <span
-                  class="agent-workspace__queue-content"
-                  :title="item.content"
-                >
-                  {{ item.content }}
-                </span>
-                <Button
-                  v-if="item.status === 'failed'"
-                  link
-                  type="primary"
-                  size="small"
-                  icon="RefreshRight"
-                  :confirm="false"
-                  @click="retryPendingMessage(item.clientMessageId)"
-                  >重试</Button
-                >
-                <Button
-                  link
-                  type="info"
-                  size="small"
-                  icon="Close"
-                  :confirm="false"
-                  @click="cancelPendingMessage(item.clientMessageId)"
-                  >取消</Button
-                >
-              </div>
-            </div>
+            <AgentPendingQueue
+              :items="composerPendingMessages"
+              @retry="retryPendingMessage"
+              @cancel="cancelPendingMessage"
+            />
             <Input
               v-model="inputText"
               class="agent-workspace__composer-input"
@@ -1203,183 +1004,6 @@ onUnmounted(() => {
   border-right: 1px solid #ebeef5;
   background: #f7f8fa;
 }
-.agent-workspace__agent-picker {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 14px 12px 12px;
-  padding: 12px;
-  border: 1px solid #dde5ef;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 4px 14px rgb(31 35 41 / 5%);
-  transition:
-    border-color 0.2s,
-    box-shadow 0.2s;
-}
-.agent-workspace__agent-picker:focus-within {
-  border-color: #8cc5ff;
-  box-shadow: 0 6px 18px rgb(64 158 255 / 12%);
-}
-.agent-workspace__avatar {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  place-items: center;
-  color: #fff;
-  font-size: 16px;
-  font-weight: 700;
-  border-radius: 13px;
-  background: linear-gradient(145deg, #79bbff, #409eff);
-  box-shadow: 0 6px 16px rgb(64 158 255 / 24%);
-}
-.agent-workspace__avatar.is-sidebar {
-  width: 42px;
-  height: 42px;
-  margin-top: 3px;
-  flex-basis: 42px;
-}
-.agent-workspace__agent-select {
-  min-width: 0;
-  flex: 1;
-}
-.agent-workspace__agent-select > span {
-  display: block;
-  margin-bottom: 3px;
-  color: #697386;
-  font-size: 11px;
-  font-weight: 500;
-}
-.agent-workspace__agent-select > small {
-  display: block;
-  margin-top: 3px;
-  overflow: hidden;
-  color: #7c8592;
-  font-size: 11px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-workspace__selector {
-  width: 100%;
-  font-weight: 600;
-}
-.agent-workspace__selector :deep(.select__control) {
-  min-height: 30px;
-  border: 1px solid #e1e7ef;
-  border-radius: 8px;
-  background: #f7faff;
-}
-.agent-workspace__selector.is-opened :deep(.select__control) {
-  border-color: #79bbff;
-  background: #fff;
-}
-.agent-workspace__selector :deep(.select__input) {
-  height: 28px;
-  padding-left: 9px;
-  color: #1f2937;
-  font-size: 15px;
-}
-.agent-workspace__session-actions {
-  display: grid;
-  gap: 10px;
-  padding: 0 14px 18px;
-}
-.agent-workspace__session-actions :deep(.agent-workspace__new-chat) {
-  width: 100%;
-  height: 40px;
-  border-radius: 10px;
-}
-.agent-workspace__session-actions :deep(.el-input__wrapper) {
-  border-radius: 9px;
-  background: #fff;
-  box-shadow: 0 0 0 1px #e7e9ee inset;
-}
-.agent-workspace__history-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 18px 9px;
-  color: #909399;
-  font-size: 12px;
-  font-weight: 600;
-}
-.agent-workspace__history-title span:last-child {
-  min-width: 22px;
-  padding: 1px 7px;
-  text-align: center;
-  border-radius: 999px;
-  background: #ebeef3;
-}
-.agent-workspace__sessions {
-  min-height: 0;
-  padding: 0 9px 16px;
-  flex: 1;
-  overflow-y: auto;
-}
-.agent-workspace__session {
-  display: flex;
-  width: 100%;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 4px;
-  padding: 11px 10px;
-  text-align: left;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  cursor: pointer;
-  transition:
-    background-color 0.2s,
-    box-shadow 0.2s;
-}
-.agent-workspace__session:hover {
-  background: #eef0f4;
-}
-.agent-workspace__session.is-active {
-  background: #fff;
-  box-shadow: 0 4px 14px rgb(31 35 41 / 8%);
-}
-.agent-workspace__session-icon {
-  margin-top: 2px;
-  flex: 0 0 auto;
-  color: #909399;
-  font-size: 17px;
-}
-.agent-workspace__session.is-active .agent-workspace__session-icon {
-  color: #409eff;
-}
-.agent-workspace__session-content {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-}
-.agent-workspace__session strong,
-.agent-workspace__session span,
-.agent-workspace__session time {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-workspace__session strong {
-  color: #303133;
-  font-size: 13px;
-  font-weight: 600;
-}
-.agent-workspace__session-content > span,
-.agent-workspace__session time {
-  color: #a0a3aa;
-  font-size: 11px;
-}
-.agent-workspace__history-empty {
-  padding: 36px 12px;
-  color: #a8abb2;
-  font-size: 12px;
-  text-align: center;
-}
 .agent-workspace__main {
   display: grid;
   min-width: 0;
@@ -1441,47 +1065,6 @@ onUnmounted(() => {
 .agent-workspace__composer:focus-within {
   border-color: #409eff;
   box-shadow: 0 12px 32px rgb(64 158 255 / 18%);
-}
-.agent-workspace__queue {
-  display: grid;
-  gap: 6px;
-  max-height: 132px;
-  padding: 10px 12px 0;
-  overflow-y: auto;
-}
-.agent-workspace__queue-item {
-  display: flex;
-  min-width: 0;
-  min-height: 34px;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 10px;
-  color: #606266;
-  font-size: 12px;
-  border-radius: 9px;
-  background: #f5f7fa;
-}
-.agent-workspace__queue-item.is-failed {
-  background: #fef0f0;
-}
-.agent-workspace__queue-status {
-  flex: 0 0 auto;
-  color: #909399;
-  font-weight: 600;
-}
-.agent-workspace__queue-item.is-failed .agent-workspace__queue-status {
-  color: #f56c6c;
-}
-.agent-workspace__queue-content {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-workspace__queue-item :deep(.el-button) {
-  min-height: 24px;
-  padding: 2px 4px;
 }
 .agent-workspace__composer
   :deep(.agent-workspace__composer-input .el-textarea__inner) {
@@ -1556,25 +1139,6 @@ onUnmounted(() => {
     border-right: 0;
     border-bottom: 1px solid #ebeef5;
   }
-  .agent-workspace__agent-picker {
-    margin-bottom: 10px;
-  }
-  .agent-workspace__session-actions {
-    grid-template-columns: 1fr 1fr;
-  }
-  .agent-workspace__history-title {
-    display: none;
-  }
-  .agent-workspace__sessions {
-    display: flex;
-    gap: 6px;
-    padding: 0 14px 12px;
-    overflow-x: auto;
-  }
-  .agent-workspace__session {
-    width: 220px;
-    flex: 0 0 220px;
-  }
   .agent-workspace__composer-shell {
     padding-right: 14px;
     padding-left: 14px;
@@ -1596,15 +1160,6 @@ onUnmounted(() => {
 }
 .is-debug .agent-workspace__sidebar {
   overflow-y: auto;
-}
-.is-debug .agent-workspace__session-actions {
-  grid-template-columns: minmax(0, 1fr);
-}
-.is-debug .agent-workspace__agent-select > small {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  color: #606975;
 }
 .agent-workspace__debug-notice {
   margin: 0;
