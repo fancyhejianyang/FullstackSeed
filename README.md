@@ -71,6 +71,15 @@ FullstackSeed/
 └─ CHANGELOG.md            # 变更快照
 ```
 
+后端几个容易踩坑的目录：
+
+| 目录 | 说明 |
+| --- | --- |
+| `server/src/common/runtime/` | 运行态存储（内存/Redis）+ 定时任务集群租约 + 上游调用排队；配 `REDIS_URL` 切 Redis，Redis 故障自动降级 |
+| `server/src/common/idempotency/` | 写接口幂等（`@Idempotent` + `Idempotency-Key`），重试不会重复建品/重复发布 |
+| `server/src/channels/miaoshou/temu/` | 妙手 Temu 全托链路：类目、产地、发布、货源归一化、属性规则、SKU 整形、提示词，各自独立可测 |
+| `server/src/migrations/` | 表结构只由迁移管理（`synchronize` 已关闭），历史迁移归档在 `migrations/archive/` |
+
 ## 快速开始
 
 ### 1. 环境准备

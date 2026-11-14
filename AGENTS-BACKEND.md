@@ -29,7 +29,40 @@ demo 覆盖的能力：
 - `src/menus/` — 菜单模块（`/menus/mine` 按权限返回菜单树 + `SEED_MENUS`）
 - `src/demo/` — **CRUD demo**（新模块参考它）
 - `src/<module>/` — 业务模块（约定：`*.module.ts` / `*.controller.ts` / `*.service.ts` / `dto/` / `entities/`）
+- `src/common/idempotency/` — 写接口幂等（`@Idempotent(scope)` + `IdempotencyInterceptor`，靠 `Idempotency-Key` 头生效）
+- `src/common/runtime/` — 运行态存储与集群协作：`KeyValueStore`（内存/Redis 双实现、Redis 故障自动降级）、
+  `runScheduledTick`（定时任务集群租约）、`waitForUpstreamSlot`（上游调用排队），配置 `REDIS_URL` 即切 Redis
+- `src/migrations/` — TypeORM 迁移（`InitialSchema` 基线 + 增量；历史迁移归档在 `migrations/archive/`）
+- `src/channels/miaoshou/temu/` — 妙手 Temu 全托链路的子模块（见下）
 - `.env` / `.env.example` — 环境变量
+
+### 妙手 Temu 全托：`channels/miaoshou/temu/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `miaoshou-category.service.ts` | 类目树缓存/检索、AI 选类目、类目属性规则缓存 |
+| `miaoshou-origin.service.ts` | 产地字典与「中文省名 → 妙手地区 ID」换算 |
+| `miaoshou-publish.service.ts` | 发布与发布记录轮询 |
+| `miaoshou-source-normalizer.ts` | 1688/采集箱资料归一化（属性表、详情、规格、图片） |
+| `miaoshou-item-normalizer.ts` | 模型输出 → 妙手 `siteCollectItemInfo`（产地/属性/SKU/平台默认值） |
+| `temu-attribute-rules.ts` | 属性规则的**纯函数**：可见性、适用性、缺项整理 |
+| `temu-sku-normalizer.ts` | SKU 契约、单位换算、包装默认值 |
+| `temu-transform-prompt.ts` | AI 转换的指令正文与目标结构 |
+| `miaoshou-request.ts` | 限流退避、错误文本提取 |
+
+`MiaoshouTemuFullService` 只做编排（约 400 行）；新增逻辑请放进上面对应的文件，不要再往主服务堆。
+
+## 多实例与定时任务约定
+
+- 新增 `setInterval` 轮询一律用 `runScheduledTick(name, ttlMs, fn)`（`common/runtime/distributed-lease`）：
+  它用集群租约保证同一时刻只有一个实例在跑，单实例下行为不变。
+  `ttlMs` 必须大于单次执行的最长耗时，否则慢任务超时后会被另一个实例重复执行。
+- 已有 `SELECT ... FOR UPDATE` + `workerId` 抢占的 worker（AI 素材/内容生成/热点/提示词总结）不需要再加租约；
+  客服调度用的是 MySQL `GET_LOCK`，同理。
+- 多实例部署必须配置 `REDIS_URL`（compose 已内置 redis 容器），否则租约只在进程内有效。
+- 调用外部有配额限制的接口（如妙手约 1 次/秒）用 `waitForUpstreamSlot(name, intervalMs)` 排队，
+  不要只在自己进程里 sleep。
+- 新增写接口（创建/发布/提交类）时评估是否加 `@Idempotent('scope')`：前端超时重试和用户连点都会造成重复写入。
 
 ## 技术栈
 

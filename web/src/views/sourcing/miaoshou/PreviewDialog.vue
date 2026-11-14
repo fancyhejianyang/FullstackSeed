@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { missingLabel } from './labels';
+import { groupMissingFields, missingLabel, missingSummary } from './labels';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -51,6 +51,8 @@ const attributes = computed(() => {
 });
 const shownAttributes = computed(() => (showAllAttributes.value ? attributes.value : attributes.value.slice(0, 4)));
 const missingFields = computed<string[]>(() => (Array.isArray(props.info?.missingFields) ? props.info!.missingFields : []));
+const missingGroups = computed(() => groupMissingFields(missingFields.value));
+const missingSummaryText = computed(() => missingSummary(missingFields.value));
 /** 未转换时 info 为空，界面必须说清"还没生成"，不能把空字段显示成"属性完整"。 */
 const hasResult = computed(() => Boolean(props.info && Object.keys(props.info).length));
 /** 服务端按模板默认包装尺寸/重量补齐的字段，摊开给运营确认，避免把兜底值当采集值。 */
@@ -188,9 +190,19 @@ function step(delta: number) {
           <el-alert v-if="missingFields.length" type="warning" :closable="false" class="missing">
             <template #title>
               <span class="missing-title">待补字段</span>
+              <span class="missing-summary">{{ missingSummaryText }}</span>
             </template>
-            <div class="missing-list">
-              <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
+            <div class="missing-groups">
+              <div v-for="group in missingGroups" :key="group.key" class="missing-group">
+                <div class="missing-group-head">
+                  <span class="missing-group-name">{{ group.label }}</span>
+                  <span class="missing-group-count">{{ group.fields.length }}</span>
+                  <span class="missing-group-hint">{{ group.hint }}</span>
+                </div>
+                <div class="missing-list">
+                  <el-tag v-for="field in group.fields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
+                </div>
+              </div>
             </div>
           </el-alert>
         </template>
@@ -240,6 +252,12 @@ function step(delta: number) {
 .missing{border-radius:8px}
 .missing-title{font-size:12px}
 .missing-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.missing-summary{font-size:12px;color:var(--el-text-color-secondary);margin-left:8px}
+.missing-groups{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.missing-group-head{display:flex;align-items:baseline;gap:6px}
+.missing-group-name{font-size:12px;font-weight:600}
+.missing-group-count{font-size:11px;color:var(--el-color-warning);background:var(--el-color-warning-light-9);border-radius:8px;padding:0 5px}
+.missing-group-hint{font-size:11px;color:var(--el-text-color-placeholder)}
 .footer{display:flex;justify-content:flex-end;gap:10px}
 .hint{font-size:12px;color:var(--el-text-color-placeholder);margin:0}
 .stage-foot{display:flex;align-items:center;gap:2px}

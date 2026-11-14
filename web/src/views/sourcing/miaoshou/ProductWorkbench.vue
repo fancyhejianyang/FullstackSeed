@@ -17,7 +17,7 @@ import {
 } from '@/api/sourcing';
 import { appendRecord } from './ledgerStore';
 import { computePrice } from './pricing';
-import { missingLabel } from './labels';
+import { groupMissingFields, missingLabel, missingSummary } from './labels';
 import { idempotencyKeyFor, releaseIdempotencyKey } from '@/utils/idempotency';
 import type { CategoryRulePayload, SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import ImageEditDialog from './ImageEditDialog.vue';
@@ -97,6 +97,8 @@ const skuRows = computed<Array<{ key: string; sku: SkuRow }>>(() => {
 });
 const requiredRules = computed(() => (rules.value?.productAttributeRules ?? []).filter((rule) => rule.required));
 const missingFields = computed<string[]>(() => (Array.isArray(result.value?.missingFields) ? (result.value!.missingFields as string[]) : []));
+const missingGroups = computed(() => groupMissingFields(missingFields.value));
+const missingSummaryText = computed(() => missingSummary(missingFields.value));
 const resolvedRequired = computed(() => {
   const selected = new Set<number>((result.value?.attributes ?? []).map((item: any) => Number(item.pid)));
   return requiredRules.value.filter((rule) => selected.has(rule.pid)).length;
@@ -482,7 +484,7 @@ function copySkuMeasures() {
 function validateBeforeWrite(): string {
   if (!result.value) return '请先做 AI 转换';
   if (!props.shopId) return '请在顶部选择妙手 Temu 全托店铺';
-  if (missingFields.value.length) return `还有 ${missingFields.value.length} 项待补，先补齐再写入`;
+  if (missingFields.value.length) return `还有 ${missingFields.value.length} 项待补（${missingSummaryText.value}），先补齐再写入`;
   if (!skuRows.value.length) return 'Temu 全托 SKU 不能为空';
   if (skuRows.value.some(({ sku }) => !(Number(sku.price) > 0))) return '请补齐所有 SKU 价格';
   return '';
@@ -814,9 +816,19 @@ defineExpose({
             <div class="card">
               <div class="card-head"><h4>缺失项</h4><span class="hint">补齐后才允许写入</span></div>
               <div v-if="!result" class="hint">先做一次 AI 转换，缺项会列在这里。</div>
-              <div v-else-if="missingFields.length" class="missing-list">
-                <el-tag v-for="field in missingFields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
-              </div>
+              <template v-else-if="missingFields.length">
+                <div class="hint" style="margin-bottom:6px">{{ missingSummaryText }}</div>
+                <div v-for="group in missingGroups" :key="group.key" class="missing-group">
+                  <div class="missing-group-head">
+                    <span class="missing-group-name">{{ group.label }}</span>
+                    <span class="missing-group-count">{{ group.fields.length }}</span>
+                    <span class="missing-group-hint">{{ group.hint }}</span>
+                  </div>
+                  <div class="missing-list">
+                    <el-tag v-for="field in group.fields" :key="field" type="warning" size="small">{{ missingLabel(field) }}</el-tag>
+                  </div>
+                </div>
+              </template>
               <div v-else class="hint ok">没有缺失项</div>
             </div>
           </div>
@@ -919,7 +931,13 @@ defineExpose({
 .size-row{display:flex;gap:4px}
 .size-row .el-input{width:64px}
 .sku-foot{display:flex;align-items:center;gap:8px;margin-top:8px}
-.missing-list{display:flex;flex-wrap:wrap;gap:6px}
+.missing-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.missing-group{margin-bottom:8px}
+.missing-group:last-child{margin-bottom:0}
+.missing-group-head{display:flex;align-items:baseline;gap:6px}
+.missing-group-name{font-size:12px;font-weight:600}
+.missing-group-count{font-size:11px;color:var(--el-color-warning);background:var(--el-color-warning-light-9);border-radius:8px;padding:0 5px}
+.missing-group-hint{font-size:11px;color:var(--el-text-color-placeholder)}
 .origin-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
 .edit-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-top:1px solid var(--el-border-color-lighter)}
 .foot-left,.foot-right{display:flex;align-items:center;gap:10px}

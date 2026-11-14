@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MIAOSHOU_BASE_URL } from './miaoshou-endpoints';
+import { waitForUpstreamSlot } from '../../common/runtime/upstream-throttle';
 
 /**
  * 上游失败分类。
@@ -38,6 +39,19 @@ export class MiaoshouClientService {
     const key = this.config.get<string>('MIAOSHOU_APP_KEY');
     const secret = this.config.get<string>('MIAOSHOU_APP_SECRET');
     if (!key || !secret) throw new ServiceUnavailableException('妙手 API 凭证未配置');
+    // 妙手按账号限流（约 1 次/秒）。进程内限流在多实例下等于没限，
+    // 这里走运行态存储排队；`MIAOSHOU_MIN_INTERVAL_MS=0` 可关闭。
+    // 排号失败不能拖垮业务：宁可照常发（最坏撞一次 429 由退避重试兜住）。
+    const minInterval = Number(this.config.get('MIAOSHOU_MIN_INTERVAL_MS') ?? 0);
+    if (minInterval > 0) {
+      try {
+        await waitForUpstreamSlot('miaoshou', minInterval);
+      } catch (error) {
+        this.logger.warn(
+          `妙手调用排队失败，直接发出：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     const body = JSON.stringify(payload);
     const timestamp = String(Math.floor(Date.now() / 1000));
     const sign = createHmac('sha256', secret).update(`${secret}${path}${timestamp}${key}${body}${secret}`).digest('hex');

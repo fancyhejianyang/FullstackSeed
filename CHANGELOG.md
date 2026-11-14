@@ -1,5 +1,31 @@
 # CHANGELOG
 
+### 2026-11-14 缺项分组展示、妙手调用排队、后端规范同步
+
+**1. 前端：缺项按「属性 / SKU / 图片 / 基础信息」分组**
+- `views/sourcing/miaoshou/labels.ts` 新增 `groupMissingFields` 与 `missingSummary`：
+  每组带一句"去哪儿改"的提示（属性区选值 / SKU 表格补尺寸 / 补图 / 产地与外包装）。
+- `PreviewDialog.vue`、`ProductWorkbench.vue` 的平铺标签改成分组块，标题带一句话概览；
+  写入前的拦截提示也从"还有 8 项待补"变成"还有 8 项待补（商品属性 5 · SKU 维度 2 · 图片 1）"。
+- 之前 20 个标签平铺时，运营分不清哪些要去属性区改、哪些要在 SKU 表格补，常常无从下手。
+
+**2. 后端：妙手调用跨实例排队**（`common/runtime/upstream-throttle.ts`）
+- 妙手按**账号**限流（约 1 次/秒），原来只有"撞 429 再退避"：两个实例各自 1 QPS 就是 2 QPS，退避也救不回来。
+  现在把"下一次可发时间"放进运行态存储，用短租约保护读-改-写，多个实例按 `MIAOSHOU_MIN_INTERVAL_MS` 均匀发号。
+- 没用固定窗口计数器：窗口边界会连发两次；按时间片发号天然平滑。
+- 排队超过 15s 先放行并告警（宁可撞一次 429，也不让请求挂在队列里超时）；`interval <= 0` 或排号失败直接发出。
+- `MiaoshouClientService.post` 接入；配置 `MIAOSHOU_MIN_INTERVAL_MS`（Joi 默认 1000，设 0 关闭），`.env.example` 已加。
+- 9 条单测：顺序发号、空闲不欠账、并发不重叠、不同上游互不影响、超限放行、重置。
+
+**3. 文档同步**
+- `AGENTS-BACKEND.md`：目录导航补 `common/runtime`、`common/idempotency`、`migrations` 与 `channels/miaoshou/temu/` 子模块表；
+  新增「多实例与定时任务约定」——轮询必须用 `runScheduledTick`、哪些 worker 已有行级抢占无需加租约、
+  有配额的上游用 `waitForUpstreamSlot`、写接口评估 `@Idempotent`。
+- `README.md` 目录结构补一张「后端容易踩坑的目录」表。
+
+**验证**：后端 108 套件 / 1402 用例、`tsc` 通过；前端 `vue-tsc` + `vite build` 通过；
+分组函数用 esbuild 单独跑过（7 个混合字段 → 属性 2 / SKU 2 / 图片 2 / 基础 1）。
+
 ### 2026-11-14 二次拆分 Temu 全托服务：718 → 407 行，规则与提示词各自成模块
 
 上一轮把 1616 行拆到 720 行后，主服务里还剩两块大石头：`applyCategoryRules`（235 行，属性规则回填）

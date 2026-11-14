@@ -91,6 +91,8 @@ import { RuntimeModule } from './common/runtime/runtime.module';
         CHROMA_TOKEN: Joi.string().allow('').default(''),
         REDIS_URL: Joi.string().allow('').default(''),
         MIAOSHOU_APP_KEY: Joi.string().allow('').default(''),
+        // 妙手账号约 1 次/秒：小于该间隔的调用会在运行态存储里排队（多实例共享）；0 关闭
+        MIAOSHOU_MIN_INTERVAL_MS: Joi.number().integer().min(0).max(60000).default(1000),
         MIAOSHOU_APP_SECRET: Joi.string().allow('').default(''),
         ADMIN_PASSWORD: Joi.when('NODE_ENV', {
           is: 'production',
