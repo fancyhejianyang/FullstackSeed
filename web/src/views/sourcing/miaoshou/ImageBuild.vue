@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { UploadRequestOptions } from 'element-plus';
 import {
@@ -123,6 +123,21 @@ function onDrop(event: DragEvent) {
   const files = Array.from(event.dataTransfer?.files ?? []);
   if (files.length) void uploadFiles(files);
 }
+
+/** Ctrl+V 直接粘贴图片：从剪贴板提取图片文件走统一上传。 */
+function onPaste(event: ClipboardEvent) {
+  const items = Array.from(event.clipboardData?.items ?? []);
+  const files = items
+    .filter((item) => item.kind === 'file' && /^image\/(png|jpeg|webp)$/.test(item.type))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+  if (!files.length) return;
+  event.preventDefault();
+  void uploadFiles(files);
+}
+
+onMounted(() => document.addEventListener('paste', onPaste));
+onBeforeUnmount(() => document.removeEventListener('paste', onPaste));
 
 function removeProject(id: string) {
   projects.value = projects.value.filter((item) => item.id !== id);
@@ -301,8 +316,8 @@ const previewInfo = computed(() => previewProject.value?.result ?? null);
         <el-upload drag multiple :show-file-list="false" :http-request="uploadRequest" accept="image/png,image/jpeg,image/webp" class="uploader">
           <div class="drop-inner">
             <div class="drop-icon">⇪</div>
-            <div class="drop-title">拖拽文件到此处，或<span class="link">点击选择商品图片</span></div>
-            <div class="drop-sub">一次最多 {{ MAX_PROJECTS }} 个图片项目 · 单个商品最多 {{ MAX_IMAGES }} 张 · 支持 JPG / PNG / WEBP</div>
+            <div class="drop-title">拖拽文件到此处，或<span class="link">点击选择商品图片</span>，支持 Ctrl+V 粘贴图片</div>
+            <div class="drop-sub">一次最多 {{ MAX_PROJECTS }} 个图片项目 · 单个商品最多 {{ MAX_IMAGES }} 张 · 支持 JPG / PNG / WEBP · 截图后可直接粘贴</div>
             <el-button type="primary" size="small" :loading="uploading">上传图片</el-button>
           </div>
         </el-upload>
