@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   createMiaoshouFullItem,
   getMiaoshouPublicDetail,
@@ -18,6 +18,11 @@ import { dropResult, resultOf, setResult, setTask, taskOf } from './taskStore';
 import type { SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import type { WorkbenchSettings } from './templateStore';
 import PreviewDialog from './PreviewDialog.vue';
+import {
+  deleteCollectedSourcingProduct,
+  deleteMiaoshouFullItems,
+  deleteMiaoshouPublicItems,
+} from '@/api/sourcing';
 import {
   PHASE_TEXT,
   PHASE_TYPE,
@@ -171,6 +176,50 @@ async function loadItems() {
     ledger.value = loadRecords();
   } catch (error) { toastError(error, '获取商品列表失败'); }
   finally { loading.value = false; }
+}
+
+/** 删除当前行采集资料：按来源路由到本地采集库或妙手采集箱的删除接口 */
+async function removeRow(item: { key: string; row: WorkRow }) {
+  const row = item.row;
+  const label = String(row.title || `商品 ${row.id}`).slice(0, 30);
+  try {
+    await ElMessageBox.confirm(`确定删除「${label}」的采集资料吗？删除后不可恢复。`, '删除采集资料', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    });
+  } catch { return; }
+
+  try {
+    if (row.kind === 'ali1688') {
+      // 1688 行的 id 是 offerId，本地删除按采集记录主键（raw.id）
+      const recordId = Number(row.raw?.id);
+      if (!Number.isInteger(recordId) || recordId <= 0) throw new Error('找不到这条采集记录');
+      await deleteCollectedSourcingProduct(recordId);
+    } else if (source.value === 'fullBox') {
+      const boxId = Number(row.raw?.collectBoxDetailId ?? row.raw?.detailId ?? row.id);
+      const response = await retryOnRateLimit(() => deleteMiaoshouFullItems([boxId]));
+      assertMiaoshouDeleted(response);
+    } else {
+      const publicId = Number(row.raw?.commonCollectBoxDetailId ?? row.raw?.detailId ?? row.id);
+      const response = await retryOnRateLimit(() => deleteMiaoshouPublicItems([publicId]));
+      assertMiaoshouDeleted(response);
+    }
+    ElMessage.success('已删除');
+    rows.value = rows.value.filter((existing) => existing.key !== item.key);
+    total.value = Math.max(0, total.value - 1);
+  } catch (error) {
+    toastError(error, '删除失败，请重试');
+  }
+}
+
+/** 妙手全托删除按条返回结果：successNum / failNum / errorMap，失败要抛出来而不是当成功 */
+function assertMiaoshouDeleted(response: { code?: string; message?: string; data?: unknown } | undefined) {
+  if (response?.code !== 'success') throw new Error(response?.message || '妙手返回删除失败');
+  const payload = (response.data ?? {}) as { failNum?: number; errorMsg?: string };
+  if (payload.failNum) {
+    throw new Error(`删除失败 ${payload.failNum} 条：${payload.errorMsg || '商品不存在或已删除'}`);
+  }
 }
 
 function switchSource() {
@@ -623,7 +672,7 @@ defineExpose({ loadItems });
         <el-table-column label="更新时间" width="112">
           <template #default="{ row: item }"><span class="sub">{{ timeText(item.updatedAt) }}</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="188" fixed="right">
+        <el-table-column label="操作" width="228" fixed="right">
           <template #default="{ row: item, $index }">
             <div class="cell-actions">
               <template v-if="item.phase === 'running' || item.phase === 'queued'">
@@ -650,6 +699,15 @@ defineExpose({ loadItems });
                 <el-button text size="small" type="primary" @click="enqueue([item.key])">AI 处理</el-button>
                 <el-button text size="small" @click="openPreview(item.row, $index)">查看</el-button>
               </template>
+              <el-button
+                v-if="item.phase !== 'running' && item.phase !== 'queued'"
+                text
+                size="small"
+                type="danger"
+                class="row-delete"
+                @click="removeRow(item)"
+                >删除</el-button
+              >
             </div>
           </template>
         </el-table-column>
