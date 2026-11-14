@@ -40,4 +40,19 @@ export default defineConfig({
       },
     },
   },
+  // vite preview（生产构建预览）默认不继承 server 配置，代理与端口单独声明
+  preview: {
+    host: '0.0.0.0',
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:4000',
+        changeOrigin: true,
+      },
+      '/uploads': {
+        target: 'http://localhost:4000',
+        changeOrigin: true,
+      },
+    },
+  },
 });
