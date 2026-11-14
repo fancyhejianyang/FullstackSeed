@@ -25,6 +25,11 @@ import { MiaoshouController } from './miaoshou/miaoshou.controller';
 import { MiaoshouTemuFullService } from './miaoshou/miaoshou-temu-full.service';
 import { MiaoshouTemuTemplate } from './miaoshou/entities/miaoshou-temu-template.entity';
 import { MiaoshouTemuTemplateService } from './miaoshou/miaoshou-temu-template.service';
+import { TemuSkuNormalizer } from './miaoshou/temu/temu-sku-normalizer';
+import { MiaoshouOriginService } from './miaoshou/temu/miaoshou-origin.service';
+import { MiaoshouPublishService } from './miaoshou/temu/miaoshou-publish.service';
+import { MiaoshouCategoryService } from './miaoshou/temu/miaoshou-category.service';
+import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normalizer';
 
 /**
  * 渠道层。
@@ -51,6 +56,11 @@ import { MiaoshouTemuTemplateService } from './miaoshou/miaoshou-temu-template.s
     MiaoshouClientService,
     MiaoshouTemuFullService,
     MiaoshouTemuTemplateService,
+    TemuSkuNormalizer,
+    MiaoshouOriginService,
+    MiaoshouPublishService,
+    MiaoshouCategoryService,
+    MiaoshouSourceNormalizer,
   ],
   exports: [
     ChannelTokenCryptoService,

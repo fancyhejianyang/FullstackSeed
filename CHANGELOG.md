@@ -1,5 +1,26 @@
 # CHANGELOG
 
+### 2026-11-14 拆分「上帝类」：`miaoshou-temu-full.service.ts` 1616 → 720 行
+
+原来一个服务同时负责类目树、Prompt 组装、SKU 整形、产地字典、发布轮询、写入，改任何一处都要通读全文。
+按职责拆成 5 个可单独测试的 provider（`server/src/channels/miaoshou/temu/`）：
+
+| 新服务 | 职责 | 迁出的方法 |
+| --- | --- | --- |
+| `TemuSkuNormalizer` | SKU / 属性纯整形，无依赖 | 尺寸重量换算、SKU 契约补齐、父属性补全、官方属性还原、规格文本清洗 |
+| `MiaoshouOriginService` | 产地字典缓存与省份解析 | 国家/省份归一、产地选项、中国产地必须选省份 |
+| `MiaoshouCategoryService` | 类目树缓存、检索、AI 选类目、属性规则缓存 | 扁平化、关键词预筛、层级下钻、item-options 裁剪 |
+| `MiaoshouPublishService` | 发布与发布记录轮询 | publishChecked、publishAndWait、发布记录读取 |
+| `MiaoshouSourceNormalizer` | 1688 采集资料归一化 | 属性表提取、详情补采、SKU 拆分、图片过滤 |
+| `temu/miaoshou-request.ts` | 公共小工具 | 限流退避、错误文本提取 |
+
+- **不改变对外行为**：主服务保留同名公开方法（`searchLeafCategories`、`categoryRules`、`publishChecked`、`publishAndWait`、`originOptionList`），控制器无需改动。
+- **迁移过程可核对**：所有迁出方法都与拆分前做了逐字（忽略空白）比对，只有 `this.xxx` → `this.新服务.xxx` 的差异。
+- **新增 33 条特征化测试**：`temu-sku-normalizer.spec.ts`（23 条，单位换算/SKU 契约/父属性/官方属性）与
+  `miaoshou-source-normalizer.spec.ts`（10 条，属性表多种形态/公司名标题回退/占位图过滤/规格去价格库存）。
+- 全量测试 99 套件 / 1310 用例通过；server build、前端 build 均通过。
+- 重启后接口冒烟：类目检索 36 条、产地 227 个国家、模板 10 条、AI 转换正常进入模型调用（仍受 DashScope 欠费影响）。
+
 ### 2026-11-14 写入接口幂等：重试不再重复建品 / 重复发布
 
 此前前端超时重试或用户连点「写入妙手」，会在妙手全托采集箱里生成两条一样的商品，事后只能人工清理。
