@@ -461,7 +461,7 @@ async function compensateImages() {
           aiConfigId: props.imageAiConfigId,
           prompt: props.template?.imagePrompt || '保留商品外观、颜色、材质和结构，只优化背景与光线，让商品更干净突出，不添加配件、文字、水印。',
         });
-        const url = await waitForAiMaterialImage(started.materialId, started.version);
+        const url = await waitForAiMaterialImage(started.materialId);
         if (!url) throw new Error('图片任务没有返回结果');
         const list = extraImages.get(item.key) ?? [];
         extraImages.set(item.key, [url, ...list]);

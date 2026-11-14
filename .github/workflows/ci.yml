@@ -1,0 +1,56 @@
+name: CI
+
+# 主干与 PR 都跑：后端 build + 全量单测，前端类型检查 + 生产构建。
+# 这三道门禁对应最容易出事的点：实体/迁移列校验、单测回归、前端类型漂移。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server · build & test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      # build 会先跑 check:entities（实体列必须显式声明 type）
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test -- --ci
+
+  web:
+    name: Web · type-check & build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Type check
+        run: npm run type-check
+      - name: Build
+        run: npm run build

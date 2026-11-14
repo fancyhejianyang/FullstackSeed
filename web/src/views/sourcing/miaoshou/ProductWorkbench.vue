@@ -446,7 +446,7 @@ function addSku() {
   if (!result.value) return;
   const map = (result.value.skuMap ?? {}) as Record<string, SkuRow>;
   const key = `SKU${Object.keys(map).length + 1}`;
-  map[key] = { itemNum: '', imgUrl: mainImageUrl.value || currentImage.value || null, price: '', length: '', width: '', height: '', weight: '', netWeight: null };
+  map[key] = { key, itemNum: '', imgUrl: mainImageUrl.value || currentImage.value || null, price: '', length: '', width: '', height: '', weight: '', netWeight: null };
   result.value.skuMap = { ...map };
 }
 

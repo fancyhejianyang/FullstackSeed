@@ -317,8 +317,10 @@ describe('内容创作 CRUD 与 AI 生成', () => {
       tasks: 'read',
       task: 'read',
       adopt: 'update',
-      regenerate: 'update',
-      generationConfigs: 'update',
+      // 重新生成会调用模型并计费，权限与普通编辑分开
+      regenerate: 'aiGenerate',
+      // 生成配置只是一次读取，不涉及写入
+      generationConfigs: 'read',
     })) {
       const handler =
         ContentArticlesController.prototype[

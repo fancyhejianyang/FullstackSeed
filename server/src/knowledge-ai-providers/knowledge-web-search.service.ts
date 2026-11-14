@@ -201,12 +201,13 @@ export class KnowledgeWebSearchService {
       parsing.message = '已完成联网搜索并解析到可核验来源';
       return result;
     } catch (error) {
+      // 取消错误在浏览器/Node/不同 realm 下不一定是 Error 实例（DOMException 就可能不是），
+      // 只按 name 判断，避免把「用户取消/超时」误报成「网络失败」。
+      const errorName = readErrorName(error);
       parsing.code =
         error instanceof HotTopicFetchError
           ? error.code
-          : ['AbortError', 'TimeoutError'].includes(
-                error instanceof Error ? error.name : '',
-              )
+          : ['AbortError', 'TimeoutError'].includes(errorName)
             ? 'search_cancelled'
             : 'search_network';
       parsing.message =
@@ -243,4 +244,10 @@ export class KnowledgeWebSearchService {
       }
     }
   }
+}
+
+/** 读取错误的 name，不依赖 instanceof Error（跨 realm 的 DOMException 不满足）。 */
+function readErrorName(error: unknown): string {
+  const name = (error as { name?: unknown } | null | undefined)?.name;
+  return typeof name === 'string' ? name : '';
 }

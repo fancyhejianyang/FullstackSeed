@@ -1,5 +1,26 @@
 # CHANGELOG
 
+### 2026-11-14 测试全绿 + CI 门禁；修掉两个真实缺陷
+
+此前 `npm test` 有 4 个套件、13 个用例失败，前端 `npm run build` 也有 2 个类型错误，任何一项都会让 CI 红。
+
+- **真 bug（不是测试过期）**：联网搜索把「取消/超时」误报成网络失败。
+  `knowledge-web-search.service.ts` 用 `error instanceof Error` 取错误名，但取消时抛的是 `DOMException`，
+  在某些运行环境（Jest VM、部分浏览器实现）不满足该判断，导致 `search_cancelled` 被写成 `search_network`。
+  改为只读 `error.name`，10 个用例恢复通过。
+- **测试过期 3 处，按新行为对齐**：
+  - 视频生成：wan2.6 走 `img_url`、wan2.7+ 走 `media` 数组，测试仍按旧协议断言；
+    拆成两条用例分别覆盖两个版本。
+  - 媒体目标：媒体调用已不允许「缺接口卡片回退默认地址」，测试补上视觉接口卡（`/compatible-mode/v1/chat/completions`）。
+  - 文章权限：`regenerate` 实际需要 `aiGenerate`（会调模型计费），`generationConfigs` 是只读——测试表里的旧映射纠正。
+- **前端类型修复**（`vue-tsc -b` 才能发现）：
+  `ProductTable` 调用 `waitForAiMaterialImage` 多传了已废弃的 `version` 参数；
+  `ProductWorkbench.addSku` 新建 SKU 时漏了必填的 `key`。
+- **新增 CI** `.github/workflows/ci.yml`：Node 22，后端 `build + test`，前端 `type-check + build`，
+  push 到 main 与 PR 都跑，并做了 concurrency 取消旧任务。
+- **结果**：后端 96 套件 / 1271 用例全通过；前端 type-check 与 build 通过。
+  本地按 CI 命令复跑一遍确认一致。
+
 ### 2026-11-14 关闭 synchronize：表结构统一由迁移管理
 
 基线就绪后，把「改实体就悄悄 ALTER 表」这条路彻底关掉，避免开发库/生产库再次漂移、基线失效。

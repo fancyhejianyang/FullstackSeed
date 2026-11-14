@@ -128,3 +128,14 @@ demo 覆盖的能力：
 - **不要在 controller 里写业务**：所有查询组装/事务/领域校验放到 service
 - **软删除**：走 `softDelete`（`BaseEntity` 已提供 `deletedAt`），不要 `remove` 硬删
 - **不要复制草稿发布模型**：新增模块从 demo 复制后保留 `isActive` 即可；历史迁移可读取旧字段完成一次性转换，但新实体、DTO、接口、菜单和测试不得继续暴露“草稿/发布”生命周期。
+
+## 提交前检查（与 CI 一致）
+
+`.github/workflows/ci.yml` 在 `main` 与 PR 上执行，本地提交前至少跑一遍同样的命令：
+
+```bash
+cd server && npm run build && npm test   # build 内含实体列校验
+cd web && npm run type-check && npm run build
+```
+
+前端 `npm run build` 比 `type-check` 更严格（`vue-tsc -b` 走项目引用），只跑 type-check 可能漏掉模板里的类型错误，两个都要过。
