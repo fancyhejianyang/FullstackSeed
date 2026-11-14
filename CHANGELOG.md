@@ -1,5 +1,32 @@
 # CHANGELOG
 
+### 2026-11-14 可观测性与入参校验：requestId 贯穿日志、5xx 不再裸奔、关键写接口补 DTO
+
+之前 500 只在响应里回一句错误，不写任何日志；参数错了要等妙手报错才知道。
+
+**1. 每个请求一个 requestId**
+- 新增 `common/middleware/request-context.middleware.ts`：取上游 `x-request-id`（校验字符集与长度）或生成 UUID，
+  挂到 `req.requestId` 并回写响应头。
+- 错误响应体新增 `requestId` 字段，用户报障时可直接给编号。
+
+**2. 异常过滤器分级记录**（`common/filters/http-exception.filter.ts`）
+- 5xx 记 `error` 级并带堆栈；429 记 `warn`；其余 4xx 记 `debug`（避免参数校验刷满日志）。
+- 日志一行包含：方法、路径、状态码、耗时、userId、requestId、错误文本。
+- **非 HttpException 的 500 不再把原始错误文本返回给调用方**（可能是 SQL/上游细节），只提示凭 requestId 联系管理员；
+  `HttpException`（含 502/503 等上游错误）仍保留原文案。
+
+**3. 关键写接口 DTO**（`channels/miaoshou/dto/miaoshou-temu-full.dto.ts`）
+- `ai/transform`、`collect-box/create`、`publish`、`publish-wait` 四个接口由裸 `Record` 改为 DTO 校验，错误提示中文化：
+  `aiConfigId`/`sourceData`/`sourceType`（枚举）/`imageUrls`（≤20）/`titleLength`/`attributeDefaults`（嵌套 pid+vids）/`defaultPackage`。
+- 数字字段用 `@Type(() => Number)` 容忍表单字符串，避免老调用方因类型被判错。
+- 写采集箱只校验外层 `siteCollectItemInfo` 是对象：内部是妙手几百个契约字段，交给写入前校验与妙手报错兜底。
+- 注意：全局 `ValidationPipe` 开了 `whitelist`，**DTO 未声明的字段会被丢弃**，后续新增字段必须同步加到 DTO（文件头已注明）。
+
+**验证**：新增 12 条单测（过滤器 5 条、DTO 7 条）；全量 101 套件 / 1322 用例通过。
+真接口实测：登录响应带头 `x-request-id`；完整前端入参通过校验并进入模型调用（仍是 DashScope 欠费）；
+空入参返回 `["请选择可用的 AI 配置","aiConfigId 必须是整数","sourceData 必须是对象"]`；
+发布空数组与缺 `siteCollectItemInfo` 均在 DTO 层被拦下。
+
 ### 2026-11-14 拆分「上帝类」：`miaoshou-temu-full.service.ts` 1616 → 720 行
 
 原来一个服务同时负责类目树、Prompt 组装、SKU 整形、产地字典、发布轮询、写入，改任何一处都要通读全文。

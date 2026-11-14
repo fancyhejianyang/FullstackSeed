@@ -8,12 +8,16 @@ import { join } from 'node:path';
 import { AppModule } from './app.module';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
+import { requestContext } from './common/middleware/request-context.middleware';
 import { initializeApplication } from './common/application-lifecycle';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   await initializeApplication(app, async () => {
     const configService = app.get(ConfigService);
+
+    // 请求编号：错误响应与日志共用同一个 requestId，便于定位
+    app.use(requestContext);
 
     // 安全
     app.use(helmet());

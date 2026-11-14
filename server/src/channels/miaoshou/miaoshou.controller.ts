@@ -4,6 +4,11 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Idempotent } from '../../common/idempotency/idempotent.decorator';
 import { IdempotencyInterceptor } from '../../common/idempotency/idempotency.interceptor';
+import {
+  AiTransformDto,
+  CreateCollectBoxDto,
+  PublishDto,
+} from './dto/miaoshou-temu-full.dto';
 import { MiaoshouClientService } from './miaoshou-client.service';
 import { MiaoshouTemuFullService } from './miaoshou-temu-full.service';
 import { MiaoshouTemuTemplateService, type TemuTemplateInput } from './miaoshou-temu-template.service';
@@ -47,23 +52,7 @@ export class MiaoshouController {
   originOptions() { return this.service.originOptionList(); }
 
   @Post('ai/transform') @RequirePermissions('Sourcing.aiGenerate') @ApiOperation({ summary: '用项目 AI 配置将货源资料转换为 Temu 全托格式' })
-  transform(@Body() body: {
-    aiConfigId: number;
-    shopId?: number;
-    sourceData: Record<string, unknown>;
-    sourceType?: 'miaoshou' | 'ali1688';
-    imageUrls?: string[];
-    categoryId?: string;
-    titleRule?: string;
-    titleLength?: [number, number];
-    imagePrompt?: string;
-    originCountry?: string;
-    originProvince?: string;
-    attributeDefaults?: Array<{ pid: number; vid: number }>;
-    selectedPids?: number[];
-    /** 模板里配的默认包装尺寸重量（cm / g）：货源没写时兜底，记入 defaultedFields */
-    defaultPackage?: { length?: number; width?: number; height?: number; weight?: number };
-  }) {
+  transform(@Body() body: AiTransformDto) {
     return this.service.transformToTemu(body);
   }
   @Post('ai/process-image-url') @RequirePermissions('Sourcing.aiGenerate') @ApiOperation({ summary: '将采集商品图送入项目图生图任务' })
@@ -74,7 +63,7 @@ export class MiaoshouController {
   @UseInterceptors(IdempotencyInterceptor)
   @Idempotent('miaoshou.collectBox.create', 600)
   @ApiOperation({ summary: '写入妙手 Temu 全托采集箱（带 Idempotency-Key 时幂等）' })
-  create(@Body() body: Record<string, unknown>) { return this.service.createWithPriceCheck(body); }
+  create(@Body() body: CreateCollectBoxDto) { return this.service.createWithPriceCheck({ ...body }); }
   @Post('collect-box/save-shop') @RequirePermissions('Sourcing.update')
   saveShop(@Body() body: Record<string, unknown>) { return this.service.saveShop(body); }
   @Post('collect-box/save-site') @RequirePermissions('Sourcing.update')
@@ -82,11 +71,11 @@ export class MiaoshouController {
   @Post('publish') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '发布全托采集箱商品到店铺后台（shopIds + detailIds）' })
   @UseInterceptors(IdempotencyInterceptor)
   @Idempotent('miaoshou.publish', 600)
-  publish(@Body() body: Record<string, unknown>) { return this.service.publishChecked(body); }
+  publish(@Body() body: PublishDto) { return this.service.publishChecked({ ...body }); }
   @Post('publish-wait') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '发布并轮询妙手发布记录，返回每个商品真实结果' })
   @UseInterceptors(IdempotencyInterceptor)
   @Idempotent('miaoshou.publishWait', 600)
-  publishWait(@Body() body: Record<string, unknown>) { return this.service.publishAndWait(body); }
+  publishWait(@Body() body: PublishDto) { return this.service.publishAndWait({ ...body }); }
   @Post('publish-records') @RequirePermissions('Sourcing.read')
   publishRecords(@Body() body: Record<string, unknown>) { return this.service.publishRecords(body); }
   @Post('images/upload-link') @RequirePermissions('Sourcing.create')
