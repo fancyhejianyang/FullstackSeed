@@ -11,6 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { MIAOSHOU_BASE_URL } from './miaoshou-endpoints';
 import { waitForUpstreamSlot } from '../../common/runtime/upstream-throttle';
+import { isRateLimited, retryAfterMs } from './temu/miaoshou-request';
 
 /**
  * 上游失败分类。
@@ -35,7 +36,30 @@ export class MiaoshouClientService {
   constructor(private readonly config: ConfigService) {}
   isConfigured() { return Boolean(this.config.get('MIAOSHOU_APP_KEY') && this.config.get('MIAOSHOU_APP_SECRET')); }
 
+  /**
+   * 调妙手接口。限流（429）在**这里**统一重试，调用方不需要各自包一层。
+   *
+   * 之前只有发布链路用了 `postWithRateLimitRetry`，类目规则、item-options、店铺列表这些
+   * 直接调用 `post` 的地方一旦撞上限流就把 429 抛给用户——实测两个类目规则并发，第二个就报频率超限。
+   * 只在 429 上重试：它代表请求**没有**被执行，重试安全；超时不能重试，否则可能重复建品。
+   */
   async post<T = unknown>(path: string, payload: Record<string, unknown> = {}): Promise<T> {
+    const maxRetries = Number(this.config.get('MIAOSHOU_MAX_RETRIES') ?? 2);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.postOnce<T>(path, payload);
+      } catch (error) {
+        if (!isRateLimited(error) || attempt >= maxRetries) throw error;
+        const wait = retryAfterMs(error) + Math.floor(Math.random() * 250);
+        this.logger.warn(
+          `妙手限流，${wait}ms 后重试（第 ${attempt + 1}/${maxRetries} 次）path=${path}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
+  private async postOnce<T = unknown>(path: string, payload: Record<string, unknown> = {}): Promise<T> {
     const key = this.config.get<string>('MIAOSHOU_APP_KEY');
     const secret = this.config.get<string>('MIAOSHOU_APP_SECRET');
     if (!key || !secret) throw new ServiceUnavailableException('妙手 API 凭证未配置');

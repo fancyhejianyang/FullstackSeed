@@ -57,17 +57,16 @@ export function retryAfterMs(error: unknown, fallback = 1200): number {
   return fallback;
 }
 
-/** 妙手按账户每秒限流，批量动作稍微退避重试一次就够了，不要打成请求风暴。 */
+/**
+ * @deprecated 限流重试已下沉到 `MiaoshouClientService.post`，对**所有**妙手接口生效
+ * （原来只有发布链路包了这一层，类目规则等直接调用 `post` 的接口撞 429 会直接抛给用户）。
+ *
+ * 这里保留函数签名只为不打断既有调用点，不再叠加第二层重试：
+ * 两层各 3 次会变成 9 次尝试，把一个已经被限流的账号打得更死。
+ */
 export async function postWithRateLimitRetry<T>(
   run: () => Promise<T>,
-  attempts = 3,
+  _attempts = 3,
 ): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await run();
-    } catch (error) {
-      if (!isRateLimited(error) || attempt >= attempts) throw error;
-      await new Promise((resolve) => setTimeout(resolve, retryAfterMs(error)));
-    }
-  }
+  return run();
 }

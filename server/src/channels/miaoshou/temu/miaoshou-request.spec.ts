@@ -21,32 +21,23 @@ describe('miaoshou-request', () => {
     expect(isRateLimited(new Error('参数错误'))).toBe(false);
   });
 
-  it('限流时退避后重试，第二次成功即返回', async () => {
-    let calls = 0;
-    const run = jest.fn(async () => {
-      calls += 1;
-      if (calls === 1) throw rateLimitError(5);
-      return 'ok';
-    });
-
-    await expect(postWithRateLimitRetry(run, 3)).resolves.toBe('ok');
-    expect(run).toHaveBeenCalledTimes(2);
-  });
-
-  it('非限流错误不重试，直接抛出', async () => {
-    const run = jest.fn(async () => {
-      throw new Error('参数不合法');
-    });
-    await expect(postWithRateLimitRetry(run, 3)).rejects.toThrow('参数不合法');
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-
-  it('达到重试上限后抛出最后一次错误', async () => {
+  it('helper 只透传，不再叠加第二层重试（重试已下沉到客户端）', async () => {
     const run = jest.fn(async () => {
       throw rateLimitError(1);
     });
-    await expect(postWithRateLimitRetry(run, 2)).rejects.toBeInstanceOf(HttpException);
-    expect(run).toHaveBeenCalledTimes(2);
+    await expect(postWithRateLimitRetry(run, 3)).rejects.toBeInstanceOf(
+      HttpException,
+    );
+    // 若在这里也重试，客户端 2 次 × helper 3 次 = 6 次，会把已限流的账号打得更死
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('非限流错误同样只调用一次', async () => {
+    const run = jest.fn(async () => {
+      throw new Error('参数不合法');
+    });
+    await expect(postWithRateLimitRetry(run)).rejects.toThrow('参数不合法');
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('errorTextOf 能从对象型 message 里取到可读文本', () => {

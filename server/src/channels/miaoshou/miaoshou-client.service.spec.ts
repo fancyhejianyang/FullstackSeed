@@ -28,13 +28,14 @@ function responseOf(options: {
   } as unknown as Response;
 }
 
-function build(configured = true) {
-  const config = {
-    get: (key: string) =>
-      configured
-        ? { MIAOSHOU_APP_KEY: 'key', MIAOSHOU_APP_SECRET: 'secret' }[key]
-        : undefined,
-  };
+function build(
+  configured = true,
+  overrides: Record<string, unknown> = {},
+) {
+  const values: Record<string, unknown> = configured
+    ? { MIAOSHOU_APP_KEY: 'key', MIAOSHOU_APP_SECRET: 'secret', ...overrides }
+    : {};
+  const config = { get: (key: string) => values[key] };
   return new MiaoshouClientService(config as never);
 }
 
@@ -69,7 +70,9 @@ describe('MiaoshouClientService', () => {
         responseOf({ status: 429, body: { code: 429, message: 'too many request' }, headers: { 'retry-after': '2' } }),
       );
 
-    const error = await build().post('/x', {}).catch((e) => e);
+    const error = await build(true, { MIAOSHOU_MAX_RETRIES: 0 })
+      .post('/x', {})
+      .catch((e) => e);
     expect(error).toBeInstanceOf(HttpException);
     expect((error as HttpException).getStatus()).toBe(429);
     expect((error as HttpException).getResponse()).toMatchObject({
@@ -85,7 +88,9 @@ describe('MiaoshouClientService', () => {
         responseOf({ status: 200, body: { code: 'fail', message: '请求频率超限，请稍后重试' } }),
       );
 
-    const error = await build().post('/x', {}).catch((e) => e);
+    const error = await build(true, { MIAOSHOU_MAX_RETRIES: 0 })
+      .post('/x', {})
+      .catch((e) => e);
     expect((error as HttpException).getStatus()).toBe(429);
     expect((error as HttpException).getResponse()).toMatchObject({
       code: 'UPSTREAM_RATE_LIMIT',
@@ -127,6 +132,63 @@ describe('MiaoshouClientService', () => {
     expect((error as HttpException).getResponse()).toMatchObject({
       code: 'UPSTREAM_TIMEOUT',
     });
+  });
+
+  it('429 后自动退避重试，第二次成功即返回', async () => {
+    jest.useFakeTimers();
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        responseOf({
+          status: 429,
+          body: { code: 429, message: 'too many request' },
+          headers: { 'retry-after': '1' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        responseOf({ status: 200, body: { code: 'success', data: { ok: 1 } } }),
+      );
+
+    const pending = build(true, { MIAOSHOU_MAX_RETRIES: 2 }).post('/x', {});
+    await jest.advanceTimersByTimeAsync(1300);
+    await expect(pending).resolves.toEqual({ code: 'success', data: { ok: 1 } });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
+  });
+
+  it('重试用尽后抛限流异常，不会无限重试', async () => {
+    jest.useFakeTimers();
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue(
+        responseOf({
+          status: 429,
+          body: { code: 429, message: 'too many request' },
+          headers: { 'retry-after': '1' },
+        }),
+      );
+
+    const pending = build(true, { MIAOSHOU_MAX_RETRIES: 1 }).post('/x', {});
+    const error = pending.catch((e) => e);
+    await jest.advanceTimersByTimeAsync(3000);
+    const resolved = await error;
+    expect(resolved).toBeInstanceOf(HttpException);
+    expect((resolved as HttpException).getStatus()).toBe(429);
+    // 1 次首发 + 1 次重试
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
+  });
+
+  it('超时和网络错误不重试（POST 可能已执行，重试有重复建品风险）', async () => {
+    const timeout = new Error('The operation was aborted due to timeout');
+    timeout.name = 'TimeoutError';
+    const fetchMock = jest.fn().mockRejectedValue(timeout);
+    global.fetch = fetchMock;
+
+    await build(true, { MIAOSHOU_MAX_RETRIES: 2 })
+      .post('/x', {})
+      .catch(() => undefined);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('非 JSON 响应不被当成成功', async () => {

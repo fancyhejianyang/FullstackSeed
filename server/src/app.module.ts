@@ -92,7 +92,9 @@ import { RuntimeModule } from './common/runtime/runtime.module';
         REDIS_URL: Joi.string().allow('').default(''),
         MIAOSHOU_APP_KEY: Joi.string().allow('').default(''),
         // 妙手账号约 1 次/秒：小于该间隔的调用会在运行态存储里排队（多实例共享）；0 关闭
-        MIAOSHOU_MIN_INTERVAL_MS: Joi.number().integer().min(0).max(60000).default(1000),
+        MIAOSHOU_MIN_INTERVAL_MS: Joi.number().integer().min(0).max(60000).default(1200),
+        // 撞 429 后客户端自动重试的次数（只重试限流；超时/网络错误不重试，避免重复建品）
+        MIAOSHOU_MAX_RETRIES: Joi.number().integer().min(0).max(5).default(2),
         MIAOSHOU_APP_SECRET: Joi.string().allow('').default(''),
         ADMIN_PASSWORD: Joi.when('NODE_ENV', {
           is: 'production',
