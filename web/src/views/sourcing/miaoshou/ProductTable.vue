@@ -27,7 +27,7 @@ import {
   shopName,
   timeText,
 } from './workbench/table-rows';
-import { apiErrorText, retryOnRateLimit, toastError } from './workbench/request-utils';
+import { apiErrorText, retryOnRateLimit, sleep, toastError } from './workbench/request-utils';
 
 const props = defineProps<{
   shopId?: number;

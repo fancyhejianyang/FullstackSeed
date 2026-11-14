@@ -6,6 +6,8 @@
  */
 import { ElMessage } from 'element-plus';
 
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** 后端把错误文案放在 response.data.message，取不到再退回原始错误。 */
 export function apiErrorText(error: unknown): string {
   const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
