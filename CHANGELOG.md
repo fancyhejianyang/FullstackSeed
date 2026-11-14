@@ -1,5 +1,24 @@
 # CHANGELOG
 
+### 2026-11-14 前端三大文件拆分：工作台 / 商品表 / 知识库视图
+
+仓库里最大的三个前端文件按职责拆开，全部保持对外行为不变（vue-tsc + 生产构建通过）。
+
+| 文件 | 拆分前 | 拆分后 | 拆出物 |
+| --- | --- | --- | --- |
+| `sourcing/miaoshou/ProductWorkbench.vue` | 949 | 591 | `workbench/` 7 个文件：列表区、图片面板、属性卡、SKU 卡、产地卡、缺项卡 + `rows.ts`（行 ID/店铺/发布结果纯函数）+ `request-utils.ts`（错误提示/限流重试） |
+| `sourcing/miaoshou/ProductTable.vue` | 860 | 758 | `workbench/table-rows.ts`：妙手/1688 两种来源的行归一化、占位图过滤、公司名标题修正、阶段文案映射 |
+| `knowledge-base/View.vue` | 1849 | 621 | `ManualChunkEditor.vue`（1139 行）：整个 Pixi.js 手动分片编辑器，含选区拖拽、分片持久化、画布重绘 |
+
+设计取舍：
+- 卡片类子组件通过 props 进 / emits 出，**父组件保留一切对 `result` 的写入**（属性、SKU、产地、缺项），子组件只做展示与收集；
+- 图片面板的 `tab` 用 `defineModel` 由父组件控制（选商品默认停在采集图、上传后跳生成图），查看位置由子组件自持、暴露 `resetView()`；
+- 手动分片编辑器对父组件只暴露 5 个入参（baseId / content / baseName / documentId / `ensureDocumentId` 回调）和一个 `changed` 事件——文档 ID 不够时编辑器回调父组件现取，分片增删改后父组件刷新列表；
+- 拆分时顺手统一了两个页面各写一份的 `apiErrorText` / `toastError` / `retryOnRateLimit`（等待时长 1400ms → 与工作台一致的 1200ms）。
+
+**验证**：`vue-tsc --noEmit`、`vite build` 通过；拆分用脚本做了「函数体逐字搬移」，仅适配 props/emits 边界；
+编辑器与父组件互相 grep 确认无对方内部符号残留。
+
 ### 2026-11-14 Temu / 1688 通道接入同一套限流基建：跨实例排队 + 429 重试
 
 把妙手那套「运行态存储排队 + 只重试 429/5xx」推广到另外两个渠道客户端，行为统一。
