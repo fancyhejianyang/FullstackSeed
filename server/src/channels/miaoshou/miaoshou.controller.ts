@@ -1,7 +1,9 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Idempotent } from '../../common/idempotency/idempotent.decorator';
+import { IdempotencyInterceptor } from '../../common/idempotency/idempotency.interceptor';
 import { MiaoshouClientService } from './miaoshou-client.service';
 import { MiaoshouTemuFullService } from './miaoshou-temu-full.service';
 import { MiaoshouTemuTemplateService, type TemuTemplateInput } from './miaoshou-temu-template.service';
@@ -69,14 +71,21 @@ export class MiaoshouController {
     return this.service.startImageToImage(body, userId);
   }
   @Post('collect-box/create') @RequirePermissions('Sourcing.create')
+  @UseInterceptors(IdempotencyInterceptor)
+  @Idempotent('miaoshou.collectBox.create', 600)
+  @ApiOperation({ summary: '写入妙手 Temu 全托采集箱（带 Idempotency-Key 时幂等）' })
   create(@Body() body: Record<string, unknown>) { return this.service.createWithPriceCheck(body); }
   @Post('collect-box/save-shop') @RequirePermissions('Sourcing.update')
   saveShop(@Body() body: Record<string, unknown>) { return this.service.saveShop(body); }
   @Post('collect-box/save-site') @RequirePermissions('Sourcing.update')
   saveSite(@Body() body: Record<string, unknown>) { return this.service.saveSite(body); }
   @Post('publish') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '发布全托采集箱商品到店铺后台（shopIds + detailIds）' })
+  @UseInterceptors(IdempotencyInterceptor)
+  @Idempotent('miaoshou.publish', 600)
   publish(@Body() body: Record<string, unknown>) { return this.service.publishChecked(body); }
   @Post('publish-wait') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '发布并轮询妙手发布记录，返回每个商品真实结果' })
+  @UseInterceptors(IdempotencyInterceptor)
+  @Idempotent('miaoshou.publishWait', 600)
   publishWait(@Body() body: Record<string, unknown>) { return this.service.publishAndWait(body); }
   @Post('publish-records') @RequirePermissions('Sourcing.read')
   publishRecords(@Body() body: Record<string, unknown>) { return this.service.publishRecords(body); }

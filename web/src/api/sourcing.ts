@@ -42,13 +42,23 @@ export interface MiaoshouPublishResult {
   failed: number;
   pending: number;
 }
-export const createMiaoshouFullItem = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/create', data);
+/** 写入采集箱：带 idempotencyKey 时后端保证同一次写入只建一条（重试不会重复建品） */
+export const createMiaoshouFullItem = (data: Record<string, unknown>, options: { idempotencyKey?: string } = {}) =>
+  request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/create', data, {
+    ...(options.idempotencyKey ? { headers: { 'Idempotency-Key': options.idempotencyKey } } : {}),
+  });
 /**
  * 发布：detailIds 取全托采集箱行的 collectBoxDetailId（不是公共箱的 commonCollectBoxDetailId），
  * shopIds 必须是该商品已认领的店铺。发布是异步任务，接口会轮询发布记录再返回真实结果。
  */
-export const publishMiaoshouFullItems = (data: { shopIds: number[]; detailIds: number[]; waitMs?: number }) =>
-  request.post<unknown, MiaoshouApiResponse<MiaoshouPublishResult>>('/channels/miaoshou/temu-full/publish-wait', data, { timeout: 120000 });
+export const publishMiaoshouFullItems = (
+  data: { shopIds: number[]; detailIds: number[]; waitMs?: number },
+  options: { idempotencyKey?: string } = {},
+) =>
+  request.post<unknown, MiaoshouApiResponse<MiaoshouPublishResult>>('/channels/miaoshou/temu-full/publish-wait', data, {
+    timeout: 120000,
+    ...(options.idempotencyKey ? { headers: { 'Idempotency-Key': options.idempotencyKey } } : {}),
+  });
 export const listMiaoshouFullPublishRecords = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/publish-records', data);
 /** Temu 全托 AI 模板，存在服务端，换机或多人共用同一套。 */
 export const listMiaoshouTemplates = () => request.get<unknown, { list: Array<Record<string, unknown>>; activeId: string }>('/channels/miaoshou/temu-full/templates');

@@ -18,6 +18,7 @@ import {
 import { appendRecord } from './ledgerStore';
 import { computePrice } from './pricing';
 import { missingLabel } from './labels';
+import { idempotencyKeyFor, releaseIdempotencyKey } from '@/utils/idempotency';
 import type { CategoryRulePayload, SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import ImageEditDialog from './ImageEditDialog.vue';
 import PreviewDialog from './PreviewDialog.vue';
@@ -171,7 +172,9 @@ async function publishSelected() {
   let published = 0;
   try {
     for (const [shop, ids] of groups) {
-      const response = await publishMiaoshouFullItems({ shopIds: [shop], detailIds: ids, waitMs: 24000 });
+      const publishKey = idempotencyKeyFor('miaoshou-publish', `${shop}-${ids.join(',')}`);
+      const response = await publishMiaoshouFullItems({ shopIds: [shop], detailIds: ids, waitMs: 24000 }, { idempotencyKey: publishKey });
+      releaseIdempotencyKey('miaoshou-publish', `${shop}-${ids.join(',')}`);
       const result = unwrapPublish(response);
       published += Number(result.published ?? 0);
       for (const item of result.list ?? []) {
@@ -506,7 +509,11 @@ async function writeToMiaoshou() {
     payload: JSON.parse(JSON.stringify(info)),
   };
   try {
-    const response = await createMiaoshouFullItem({ siteCollectItemInfo: info });
+    // 同一件商品写入成功前复用同一个幂等键，超时重试不会重复建品
+    const writeTargetId = String((activeRow.value && itemId(activeRow.value)) || info.title || '');
+    const writeKey = idempotencyKeyFor('miaoshou-create', writeTargetId);
+    const response = await createMiaoshouFullItem({ siteCollectItemInfo: info }, { idempotencyKey: writeKey });
+    releaseIdempotencyKey('miaoshou-create', writeTargetId);
     const detailId = Number((response as any)?.detailId ?? (response as any)?.data?.detailId ?? 0) || null;
     record.status = 'success';
     record.detailId = detailId;
@@ -519,7 +526,10 @@ async function writeToMiaoshou() {
         const list = (info.collectBoxDetailShopList as Array<{ shopId?: number }> | undefined) ?? [];
         const publishShop = Number(list[0]?.shopId) || props.shopId!;
         try {
-          const response = await publishMiaoshouFullItems({ shopIds: [publishShop], detailIds: [detailId], waitMs: 24000 });
+          const publishTarget = `${publishShop}-${detailId}`;
+          const publishKey = idempotencyKeyFor('miaoshou-publish', publishTarget);
+          const response = await publishMiaoshouFullItems({ shopIds: [publishShop], detailIds: [detailId], waitMs: 24000 }, { idempotencyKey: publishKey });
+          releaseIdempotencyKey('miaoshou-publish', publishTarget);
           const result = unwrapPublish(response);
           const hit = (result.list ?? [])[0];
           if (hit?.status === 'success') record.publishStatus = 'published';

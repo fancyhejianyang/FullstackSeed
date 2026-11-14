@@ -12,6 +12,7 @@ import {
   waitForAiMaterialImage,
 } from '@/api/sourcing';
 import { appendRecord, loadRecords } from './ledgerStore';
+import { idempotencyKeyFor, releaseIdempotencyKey } from '@/utils/idempotency';
 import { computePrice } from './pricing';
 import { dropResult, resultOf, setResult, setTask, taskOf } from './taskStore';
 import type { SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
@@ -493,7 +494,10 @@ async function writeChecked(keys?: string[]) {
       const info = resultOf(item.key);
       if (!info) { failures.push(`${item.row.title.slice(0, 14)}：转换结果已失效，请重新生成`); continue; }
       try {
-        const response = await createMiaoshouFullItem({ siteCollectItemInfo: info });
+        // 同一条商品在写入成功前复用同一个幂等键：超时重试不会在妙手生成重复商品
+        const idempotencyKey = idempotencyKeyFor('miaoshou-create', item.key);
+        const response = await createMiaoshouFullItem({ siteCollectItemInfo: info }, { idempotencyKey });
+        releaseIdempotencyKey('miaoshou-create', item.key);
         const detailId = Number((response as any)?.detailId ?? (response as any)?.data?.detailId ?? 0) || null;
         const record: WriteRecord = {
           id: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

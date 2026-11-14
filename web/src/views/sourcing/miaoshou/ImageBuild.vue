@@ -11,6 +11,7 @@ import {
 import { appendRecord } from './ledgerStore';
 import { computePrice } from './pricing';
 import { missingLabel } from './labels';
+import { idempotencyKeyFor, releaseIdempotencyKey } from '@/utils/idempotency';
 import type { SkuRow, TemuTemplate, WriteRecord } from './types';
 import type { WorkbenchSettings } from './templateStore';
 import PreviewDialog from './PreviewDialog.vue';
@@ -249,7 +250,9 @@ async function writeProject(project: ImageProject) {
   const info = project.result;
   if (!info) { ElMessage.warning('这条还没有生成结果'); return; }
   try {
-    const response = await createMiaoshouFullItem({ siteCollectItemInfo: info });
+    const writeKey = idempotencyKeyFor('miaoshou-create', `image-${project.id}`);
+    const response = await createMiaoshouFullItem({ siteCollectItemInfo: info }, { idempotencyKey: writeKey });
+    releaseIdempotencyKey('miaoshou-create', `image-${project.id}`);
     const detailId = Number((response as any)?.detailId ?? (response as any)?.data?.detailId ?? 0) || null;
     const record: WriteRecord = {
       id: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

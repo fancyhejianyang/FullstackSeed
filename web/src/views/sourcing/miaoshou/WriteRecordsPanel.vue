@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { listMiaoshouFullBoxItems, publishMiaoshouFullItems } from '@/api/sourcing';
 import { loadRecords, removeRecord, todayStats, updateRecord } from './ledgerStore';
+import { idempotencyKeyFor, releaseIdempotencyKey } from '@/utils/idempotency';
 import type { WriteRecord } from './types';
 
 const emit = defineEmits<{
@@ -63,7 +64,10 @@ async function publishRecord(record: WriteRecord) {
   if (!record.detailId || !record.shopId) { ElMessage.warning('这条记录缺少采集箱明细 ID 或店铺，请到商品处理台勾选发布'); return; }
   publishingId.value = record.id;
   try {
-    const response = await publishMiaoshouFullItems({ shopIds: [record.shopId], detailIds: [record.detailId], waitMs: 24000 });
+    const publishTarget = `${record.shopId}-${record.detailId}`;
+    const publishKey = idempotencyKeyFor('miaoshou-publish', publishTarget);
+    const response = await publishMiaoshouFullItems({ shopIds: [record.shopId], detailIds: [record.detailId], waitMs: 24000 }, { idempotencyKey: publishKey });
+    releaseIdempotencyKey('miaoshou-publish', publishTarget);
     const result = ((response as any)?.data ?? response) as { list?: Array<Record<string, any>> };
     const hit = (result.list ?? [])[0];
     if (hit?.status === 'success') {

@@ -46,10 +46,13 @@ import { ComfyUiModule } from './comfyui/comfyui.module';
 import { VisualPromptTemplatesModule } from './visual-prompt-templates/visual-prompt-templates.module';
 import { HotTopicsModule } from './hot-topics/hot-topics.module';
 import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
+import { IdempotencyModule } from './common/idempotency/idempotency.module';
 
 @Module({
   imports: [
     ModelEndpointsModule,
+    // 写接口幂等（全局可用，@Idempotent + IdempotencyInterceptor）
+    IdempotencyModule,
     // 配置模块（全局），含 env 校验
     ConfigModule.forRoot({
       isGlobal: true,

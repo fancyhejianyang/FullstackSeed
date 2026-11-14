@@ -139,3 +139,18 @@ cd web && npm run type-check && npm run build
 ```
 
 前端 `npm run build` 比 `type-check` 更严格（`vue-tsc -b` 走项目引用），只跑 type-check 可能漏掉模板里的类型错误，两个都要过。
+
+## 写接口幂等
+
+会产生外部副作用的写接口（建品、发布、扣费类调用）应接入幂等：
+
+```ts
+@Post('xxx')
+@UseInterceptors(IdempotencyInterceptor)
+@Idempotent('业务域.动作', 600)   // 第二个参数是结果保留秒数
+handler() {}
+```
+
+前端用 `@/utils/idempotency` 的 `idempotencyKeyFor(scope, targetId)` 取键，
+请求成功后 `releaseIdempotencyKey`，这样「失败重试」不会重复执行、「成功后再点」是新的操作。
+不带 `Idempotency-Key` 的调用不启用幂等，存量脚本不受影响。
