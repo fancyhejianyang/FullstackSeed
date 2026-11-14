@@ -39,6 +39,7 @@ const responseFormatMap: Record<string, string> = {
 };
 
 const columns: TableColumn[] = [
+  { prop: 'id', label: '配置 ID', width: 90 },
   { prop: 'name', label: '配置名称', minWidth: 180 },
   { prop: 'featureType', label: '功能类型', width: 120, slot: true },
   { prop: 'executeMode', label: '执行方式', width: 120, slot: true },

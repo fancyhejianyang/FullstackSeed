@@ -23,6 +23,10 @@ export default defineConfig({
     },
   },
   server: {
+    // 同时监听 IPv4/IPv6，便于内网穿透工具从外部接入
+    host: '0.0.0.0',
+    // 允许通过隧道域名（如 *.trycloudflare.com）访问，否则 Vite 会报 "Blocked request"
+    allowedHosts: true,
     port: 5173,
     // 开发环境代理到后端，统一 /api 前缀（与后端 setGlobalPrefix('api') 对齐）
     proxy: {
