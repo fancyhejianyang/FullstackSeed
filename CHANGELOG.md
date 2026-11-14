@@ -1,5 +1,22 @@
 # CHANGELOG
 
+### 2026-11-14 妙手采集箱商品删除：公共箱 / 全托箱接入官方批量删除接口
+
+依据用户提供的妙手开放平台 Apifox 文档，接入两个官方删除接口：
+
+| 采集箱 | 妙手接口 | 参数 |
+| --- | --- | --- |
+| 公共采集箱 | `POST /open/v1/product/common_collect_box/common_collect_box/batch_delete_common_collect_box_detail` | `commonCollectBoxDetailIds`（≤200） |
+| Temu 全托 | `POST /open/v1/product/collect_box/pddkj/collect_box/delete_collect_box_detail` | `detailIds`（≤200） |
+
+- 项目路由：`POST /channels/miaoshou/temu-full/public-collect-box/delete`、`POST /channels/miaoshou/temu-full/collect-box/delete`（权限 `Sourcing.update`，ID 列表 1..200 正整数校验）
+- 前端工作台列表：公共箱 / 全托箱统一支持勾选（勾选 ID 按来源区分），批量栏「发布 + 删除」；
+  行内 hover 出删除图标按钮；全部带二次确认
+- 按条结果处理（真机实测）：全托接口返回 `successNum / failNum / errorMap`，部分失败时展示成功/失败计数与
+  失败明细，只把真正删除的 ID 通知父组件清编辑区；公共箱失败直接报错不误报
+- 真机验证：不存在 ID → 全托 `failNum:1, errorMap:"产品不存在"`（链路通，明细正确）；
+  公共箱报「找不到相关产品」502；参数校验 400
+
 ### 2026-11-14 1688 采集记录支持删除
 
 - 后端：`DELETE /api/channels/1688/collections/products/:id`（权限 `Sourcing.update`），物理删除；
