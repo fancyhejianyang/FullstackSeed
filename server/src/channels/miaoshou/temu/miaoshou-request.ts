@@ -13,11 +13,48 @@ export function errorTextOf(error: unknown): string {
       ? anyError.getResponse()
       : anyError?.message;
   if (typeof response === 'string') return response;
+  if (response && typeof response === 'object') {
+    const message = (response as { message?: unknown }).message;
+    if (typeof message === 'string') return message;
+    if (Array.isArray(message)) return message.join('; ');
+  }
   try {
     return JSON.stringify(response ?? '');
   } catch {
     return '';
   }
+}
+
+/**
+ * 判断是否属于「限流，可以退避重试」。
+ *
+ * 优先读客户端给出的结构化 code；老调用方抛的中文文本作为兜底，
+ * 保证还没改造的调用点行为不变。
+ */
+export function isRateLimited(error: unknown): boolean {
+  const anyError = error as { getResponse?: () => unknown } | null;
+  const response =
+    typeof anyError?.getResponse === 'function' ? anyError.getResponse() : null;
+  const code =
+    response && typeof response === 'object'
+      ? (response as { code?: unknown }).code
+      : undefined;
+  if (code === 'UPSTREAM_RATE_LIMIT') return true;
+  const text = errorTextOf(error);
+  return text.includes('频率超限') || text.includes('too many request');
+}
+
+/** 读取上游建议的退避时长（毫秒），没有就退回默认值 */
+export function retryAfterMs(error: unknown, fallback = 1200): number {
+  const anyError = error as { getResponse?: () => unknown } | null;
+  const response =
+    typeof anyError?.getResponse === 'function' ? anyError.getResponse() : null;
+  const value =
+    response && typeof response === 'object'
+      ? Number((response as { retryAfterMs?: unknown }).retryAfterMs)
+      : NaN;
+  if (Number.isFinite(value) && value > 0) return Math.min(value, 60_000);
+  return fallback;
 }
 
 /** 妙手按账户每秒限流，批量动作稍微退避重试一次就够了，不要打成请求风暴。 */
@@ -29,11 +66,8 @@ export async function postWithRateLimitRetry<T>(
     try {
       return await run();
     } catch (error) {
-      const text = errorTextOf(error);
-      const rateLimited =
-        text.includes('频率超限') || text.includes('too many request');
-      if (!rateLimited || attempt >= attempts) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      if (!isRateLimited(error) || attempt >= attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryAfterMs(error)));
     }
   }
 }

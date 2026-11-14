@@ -1,5 +1,33 @@
 # CHANGELOG
 
+### 2026-11-14 妙手失败分类：限流可退避、授权失效不再伪装成「服务不可用」
+
+在此之前，妙手任何失败都被压成一句 `502 妙手 API 暂时不可用`：
+限流本该退避重试，授权失效重试一万次也没用，超时与网络断开在运维看来是同一件事，
+上层只能去 match 中文文案猜原因。
+
+**1. `MiaoshouClientService` 按失败类型抛不同异常**（`channels/miaoshou/miaoshou-client.service.ts`）
+
+| 上游表现 | 现在返回 | `code` |
+| --- | --- | --- |
+| HTTP 429 或文案含「频率超限 / too many request」 | `429`，附 `retryAfterMs`（读 `Retry-After`，上限 60s） | `UPSTREAM_RATE_LIMIT` |
+| 401/403 或文案含授权/签名/appkey 关键词 | `502`，文案前缀「妙手授权失败：」 | `UPSTREAM_AUTH` |
+| `AbortSignal.timeout` 触发 | `504` | `UPSTREAM_TIMEOUT` |
+| 连接失败 / DNS 失败 | `502` | `UPSTREAM_NETWORK` |
+| 响应非 JSON | `502` | `UPSTREAM_INVALID_RESPONSE` |
+| 其余（含 HTTP 200 但 `result=fail`） | `502`，带上游原始码 | `UPSTREAM_ERROR` + `upstreamCode` |
+
+- **授权失效刻意不用 401**：前端拦截器见到 401 会当成自己登录过期并清 token，妙手的授权问题必须留在服务端侧处理。
+- 所有异常都带结构化 `code`，调用方读字段即可，不再 `includes('频率超限')`。
+
+**2. 退避重试改为可选读取上游建议**（`channels/miaoshou/temu/miaoshou-request.ts`）
+- 新增 `isRateLimited(error)`：先读 `code === 'UPSTREAM_RATE_LIMIT'`，读不到再回退匹配存量中文文案，**未改造的调用点行为不变**。
+- 新增 `retryAfterMs(error, fallback)`：取上游 `retryAfterMs`，夹在 60s 以内，没有则退回原 1200ms。
+- `errorTextOf` 顺带修了对象/数组型 `message`（DTO 校验失败时是数组）只输出 `[object Object]` 的问题。
+
+**验证**：新增 14 条单测（客户端 8 条覆盖成功/缺凭证/429/伪装 200 限流/授权/网络/超时/非 JSON，请求封装 6 条覆盖分类识别、退避重试、重试上限、错误文本提取）。
+全量 103 套件 / 1336 用例通过，server `tsc` 通过。
+
 ### 2026-11-14 可观测性与入参校验：requestId 贯穿日志、5xx 不再裸奔、关键写接口补 DTO
 
 之前 500 只在响应里回一句错误，不写任何日志；参数错了要等妙手报错才知道。
