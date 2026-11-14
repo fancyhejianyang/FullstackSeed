@@ -58,6 +58,7 @@ demo 覆盖的能力：
 - 生成迁移：`npm run migration:generate -- src/migrations/<Name>`
 - 执行迁移：`npm run migration:run`
 - 回滚迁移：`npm run migration:revert`
+- 既有库登记基线：`npm run migration:baseline`（先 `-- --dry-run` 看计划）
 - Swagger：`/docs`
 
 ## 编码/改动后检查项
@@ -121,6 +122,7 @@ demo 覆盖的能力：
 
 - **seed 幂等只补不更新**：已有权限/菜单记录不会被 seed 覆盖；如需修正字段，改 DB 或走管理页
 - **synchronize**：开发期自动 `ALTER TABLE`；改实体列后**必须重启**
+- **数据库迁移**：`src/migrations/1788000000000-InitialSchema.ts` 是唯一基线，`archive/` 里是已被基线取代、无法在空库重放的历史迁移（glob 不递归，不会被执行）。新库直接 `migration:run`；既有的 synchronize 库先 `migration:baseline` 再 `migration:run`。改动表结构一律新增迁移，不要改基线
 - **权限动作命名**：严禁用 `view/edit`（旧值），一律 `read/update`
 - **菜单权限归属**：业务菜单 seed 必须显式配置 `permissionCode:'Module.read'`，避免权限点与菜单归属不清晰
 - **不要在 controller 里写业务**：所有查询组装/事务/领域校验放到 service

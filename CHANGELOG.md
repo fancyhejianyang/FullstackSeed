@@ -1,5 +1,25 @@
 # CHANGELOG
 
+### 2026-11-14 补齐迁移基线：全新库可一键建全表，既有库可安全接管
+
+上一轮补了两条迁移，但在空库跑 `migration:run` 仍会失败：最早的一批历史迁移会 `ALTER`
+从未被任何迁移创建的表（如 `knowledge_retrieval_configs`），整条迁移链不可重放。
+
+- **新增基线迁移** `1788000000000-InitialSchema`：由当前库 `SHOW CREATE TABLE` 导出 71 张表，
+  含 4 个外键（建表时临时关闭外键校验，结束后恢复）。这是唯一的建库入口。
+- **归档历史迁移**：70 条旧迁移移到 `server/src/migrations/archive/`，保留追溯；
+  `data-source.ts` 的 glob 不递归，归档目录不会被加载。
+- **新增 `npm run migration:baseline`**：面向「synchronize 建起来、从未跑过迁移」的既有库，
+  把基线与历史迁移登记为已执行，只把基线之后的增量留给 `migration:run`。
+  带 `--dry-run`、`--force`，并校验关键表（users/roles/permissions/miaoshou_temu_templates），库没建好直接拒绝。
+- **验证**：
+  - 空库 `migration:run` → 71 张表建齐，随后两条增量迁移执行成功；
+  - 与开发库逐表比对列名/类型/可空/默认值：**71 张表、0 差异**；
+  - 模拟旧库（清空 migrations 记录）→ 基线登记 71 条、`migration:run` 只跑 2 条增量、无冲突；
+  - 重复执行基线被拒（提示 `--force`），再次 `migration:run` 返回 `No migrations are pending`。
+- **开发库已登记基线**：`migrations` 表 73 条（71 历史 + 2 增量），接口回归正常（模板 / 采集记录均 200）。
+- **文档**：`AGENTS-BACKEND.md` 补迁移命令与基线规则，`MIGRATION.md` 补「数据库迁移」一节。
+
 ### 2026-11-14 代码评审 P0 修复：补齐迁移 + 模型调用兜底超时
 
 评审发现生产 `synchronize=false` 但模板表从未有过迁移，AI 调用也没有服务端超时。

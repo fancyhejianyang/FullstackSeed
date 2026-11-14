@@ -12,7 +12,7 @@ import {
   QueryContentArticleDto,
   UpdateContentArticleDto,
 } from './dto/content-article.dto';
-import { CreateContentArticles1792368000000 } from '../migrations/1792368000000-CreateContentArticles';
+import { CreateContentArticles1792368000000 } from '../migrations/archive/1792368000000-CreateContentArticles';
 
 function setup() {
   const article = {

@@ -125,3 +125,11 @@ eslint prettier 等工具链
 后端 `npm test -- --runInBand`、`npm run build`；Web `npm run type-check -- -p tsconfig.app.json`、`npm run build`。Windows 使用 `npm.cmd`。
 
 真实 MySQL 隔离验证：在 `server/` 运行 `node -r ts-node/register/transpile-only scripts/verify-customer-service.cjs`。脚本需测试账号具有临时建库权限，只创建并删除带随机后缀的 `customer_service_verify_*` 测试库，不修改业务库，也不调用真实模型。
+
+## 数据库迁移（TypeORM）
+
+- **基线**：`server/src/migrations/1788000000000-InitialSchema.ts` 由 `SHOW CREATE TABLE` 导出，是唯一可信的建库入口。
+- **历史迁移**：`server/src/migrations/archive/` 保留 70 条旧迁移仅供追溯，`data-source.ts` 的 glob 不递归，不会被加载，也不要在空库重放它们。
+- **新库**（空库）：`cd server && npm run migration:run` → 基线建全表，随后执行基线之后的增量迁移。
+- **已有库**（由 synchronize 建过）：先 `npm run migration:baseline` 把基线与历史迁移登记为已执行，再 `npm run migration:run` 只跑新增迁移；脚本会检查关键表，库没建好会拒绝执行。
+- **改表**：`npm run migration:generate -- src/migrations/<Name>` 生成增量迁移，不要直接改基线文件。
