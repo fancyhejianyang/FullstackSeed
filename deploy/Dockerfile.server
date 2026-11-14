@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1.7
+# ---------- 构建阶段 ----------
+FROM node:22-slim AS build
+WORKDIR /app
+
+# 编译工具链：bcrypt 若拉不到预编译包会回退源码编译，这里保证有 g++/make/python3
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+    apt-get -o Acquire::Retries=5 update \
+ && apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3 make g++ ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+# 1) lockfile 里是 registry.npmjs.org，容器内直连会被重置 -> 强制重写到国内源
+# 2) 并发下载大包会被重置 -> 限制并发
+# 3) bcrypt 预编译包 + node-gyp 头文件走镜像，避免直连 GitHub / nodejs.org
+ENV npm_config_registry=${NPM_REGISTRY} \
+    npm_config_replace_registry_host=always \
+    npm_config_maxsockets=3 \
+    npm_config_fetch_retries=10 \
+    npm_config_fetch_timeout=600000 \
+    npm_config_bcrypt_binary_host_mirror=https://ghfast.top/https://github.com \
+    npm_config_disturl=https://registry.npmmirror.com/-/binary/node
+
+# 先装依赖，利用 Docker 层缓存
+COPY server/package.json server/package-lock.json ./
+# npm 缓存挂在 BuildKit cache 上：某次中断后重跑会续用已下载的包
+RUN --mount=type=cache,target=/root/.npm \
+    sh -c 'for i in 1 2 3 4 5; do npm ci --no-audit --no-fund && exit 0; echo "== npm ci retry $i =="; sleep 3; done; exit 1'
+
+# 再拷源码并编译
+COPY server/ ./
+RUN npm run build
+
+# 生产依赖 = 全量依赖减去 devDependencies，避免运行阶段重复安装
+RUN npm prune --omit=dev && npm cache clean --force
+
+# ---------- 运行阶段 ----------
+FROM node:22-slim
+WORKDIR /app
+ENV NODE_ENV=production \
+    TZ=Asia/Shanghai
+
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/package.json ./package.json
+COPY --from=build /app/dist ./dist
+# 既有库首次接入迁移时要在容器里执行基线脚本
+COPY --from=build /app/scripts ./scripts
+# 项目自带的中文 OCR 训练数据（可选，缺失时 OCR 功能不可用）
+COPY --from=build /app/chi_sim.traineddata ./
+
+RUN mkdir -p uploads storage logs
+
+EXPOSE 4000
+# 启动前先应用迁移（生产 synchronize 已关闭，表结构只来自迁移）：
+# 迁移失败时容器直接退出，而不是带着半套表结构对外服务。
+CMD ["sh", "-c", "node ./node_modules/typeorm/cli.js migration:run -d dist/data-source.js && node dist/main.js"]

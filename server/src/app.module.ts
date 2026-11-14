@@ -126,7 +126,13 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
           password,
           database,
           entities: [__dirname + '/**/*.entity{.ts,.js}'],
-          synchronize: !isProduction, // 生产环境关闭，避免误改表结构
+          // 表结构只由迁移管理：显式关闭自动同步，避免「改实体就悄悄 ALTER 表」
+          // 导致开发库/生产库结构漂移、迁移基线失效。
+          synchronize: false,
+          migrations: [__dirname + '/migrations/!(*.spec){.ts,.js}'],
+          // 开发环境自动应用未执行迁移，改完实体生成迁移后重启即可生效；
+          // 生产由部署步骤显式执行（见 deploy/Dockerfile.server 的启动命令）。
+          migrationsRun: !isProduction,
           driver: require('mysql2'),
           connectorPackage: 'mysql2',
         };

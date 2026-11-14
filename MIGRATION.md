@@ -128,6 +128,7 @@ eslint prettier 等工具链
 
 ## 数据库迁移（TypeORM）
 
+- **synchronize 已全局关闭**：表结构只由迁移管理，改实体后必须生成迁移；开发环境启动时自动应用未执行迁移（`migrationsRun`），生产由容器启动命令应用。
 - **基线**：`server/src/migrations/1788000000000-InitialSchema.ts` 由 `SHOW CREATE TABLE` 导出，是唯一可信的建库入口。
 - **历史迁移**：`server/src/migrations/archive/` 保留 70 条旧迁移仅供追溯，`data-source.ts` 的 glob 不递归，不会被加载，也不要在空库重放它们。
 - **新库**（空库）：`cd server && npm run migration:run` → 基线建全表，随后执行基线之后的增量迁移。

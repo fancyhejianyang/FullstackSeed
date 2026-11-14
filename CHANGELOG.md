@@ -1,5 +1,20 @@
 # CHANGELOG
 
+### 2026-11-14 关闭 synchronize：表结构统一由迁移管理
+
+基线就绪后，把「改实体就悄悄 ALTER 表」这条路彻底关掉，避免开发库/生产库再次漂移、基线失效。
+
+- `app.module.ts`：`synchronize` 固定为 `false`（不再按 `NODE_ENV` 切换），新增
+  `migrations` 配置与 `migrationsRun: !isProduction` —— 开发环境启动自动应用未执行迁移，生产不自动改表。
+- `deploy/Dockerfile.server`：启动命令改为 `migration:run && node dist/main.js`，迁移失败容器直接退出；
+  镜像内补充 `scripts/`，便于既有库执行基线登记。
+- `deploy/docker-compose.yml`：删除「首次部署用 development 自动建表」的说明，首次部署即可用 production。
+- 文档：`AGENTS-BACKEND.md` 增加硬规则（改实体必须生成迁移）、`MIGRATION.md` 与 `deploy/DEPLOY.md` 更新部署步骤。
+- **验证**：
+  - 开发模式空库启动 → 自动应用 3 条迁移（基线 + 2 增量），种子正常（users 1 / permissions 7 / roles 1 / menus 57），登录 201；
+  - 生产模式空库 → 先 `typeorm cli migration:run -d dist/data-source.js`，再启动，登录 201（`ADMIN_PASSWORD` 生效）；
+  - 测试库已清理；开发库结构未变（迁移记录 73 条）。
+
 ### 2026-11-14 补齐迁移基线：全新库可一键建全表，既有库可安全接管
 
 上一轮补了两条迁移，但在空库跑 `migration:run` 仍会失败：最早的一批历史迁移会 `ALTER`

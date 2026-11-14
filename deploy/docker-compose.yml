@@ -1,0 +1,93 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: seed-mysql
+    restart: always
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: fullstack_seed
+      TZ: Asia/Shanghai
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    networks:
+      - seed-net
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    container_name: seed-server
+    restart: always
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      PORT: 4000
+      TZ: Asia/Shanghai
+      # 表结构由容器启动时的 migration:run 建立（synchronize 已全局关闭），
+      # 因此首次部署也可以直接用 production；不要再靠 development 自动建表。
+      NODE_ENV: ${NODE_ENV:-production}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_USER: root
+      DB_PASS: ${DB_PASSWORD}
+      DB_NAME: fullstack_seed
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 7d
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      CORS_ORIGIN: ${SITE_ORIGIN}
+      UPLOAD_PUBLIC_BASE_URL: ${SITE_ORIGIN}
+      CHROMA_URL: ""
+      TESSERACT_LANGS: chi_sim
+      TESSERACT_ALLOW_REMOTE_LANG_DOWNLOAD: "false"
+      # 渠道凭据加密密钥：必须固定，变更后已保存的 app_secret / access_token 无法解密
+      CHANNEL_TOKEN_ENCRYPTION_KEY: ${CHANNEL_TOKEN_ENCRYPTION_KEY}
+      # true 时 Temu 接口返回本地假数据；填好真实凭据后改成 false
+      TEMU_MOCK: ${TEMU_MOCK:-true}
+      TEMU_APP_KEY: ${TEMU_APP_KEY:-}
+      TEMU_APP_SECRET: ${TEMU_APP_SECRET:-}
+      TEMU_ACCESS_TOKEN: ${TEMU_ACCESS_TOKEN:-}
+      # 1688 货源：需要订购跨境解决方案后才有调用权限
+      ALI1688_MOCK: ${ALI1688_MOCK:-true}
+      ALI1688_APP_KEY: ${ALI1688_APP_KEY:-}
+      ALI1688_APP_SECRET: ${ALI1688_APP_SECRET:-}
+      ALI1688_ACCESS_TOKEN: ${ALI1688_ACCESS_TOKEN:-}
+      ALI1688_REFRESH_TOKEN: ${ALI1688_REFRESH_TOKEN:-}
+    volumes:
+      - seed_uploads:/app/uploads
+      - seed_storage:/app/storage
+      - seed_logs:/app/logs
+    networks:
+      - seed-net
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    container_name: seed-web
+    restart: always
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+    networks:
+      - seed-net
+
+volumes:
+  mysql_data:
+  seed_uploads:
+  seed_storage:
+  seed_logs:
+
+networks:
+  seed-net:
+    driver: bridge
