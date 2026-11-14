@@ -6,6 +6,7 @@ import { Ali1688CollectionRule } from './entities/ali1688-collection-rule.entity
 import { Ali1688CollectionRun } from './entities/ali1688-collection-run.entity';
 import { Ali1688SearchService } from './ali1688-search.service';
 import type { SourcingProductSummary } from './ali1688-search.service';
+import { runScheduledTick } from '../../common/runtime/distributed-lease';
 
 /** 采集端身份：同一套后端会被 Edge、Chrome 等多个浏览器同时回传。 */
 export interface CollectorClientMeta {
@@ -44,8 +45,16 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(Ali1688CollectionRun) private readonly runs: Repository<Ali1688CollectionRun>,
     private readonly search: Ali1688SearchService,
   ) {}
-  onModuleInit() { this.timer = setInterval(() => void this.tick(), 30_000); void this.tick(); }
+  onModuleInit() { this.timer = setInterval(() => void this.scheduledTick(), 30_000); void this.scheduledTick(); }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
+
+  /**
+   * 定时采集按规则跑：两个实例同时读到同一条 `nextRunAt` 到期的规则会各采一遍、各写一条 run。
+   * 用集群租约保证同一时刻只有一份在跑（单实例下行为不变）。
+   */
+  private scheduledTick() {
+    return runScheduledTick('ali1688-collection', 10 * 60_000, () => this.tick());
+  }
 
   async collect(items: SourcingProductSummary[], source: 'manual' | 'scheduled' | 'browser_extension' = 'manual') {
     let saved = 0;

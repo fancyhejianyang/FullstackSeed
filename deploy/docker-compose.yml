@@ -21,6 +21,32 @@ services:
     networks:
       - seed-net
 
+  # 运行态存储：定时任务租约 / 短 TTL 缓存。
+  # 只有单实例可以不配；多实例（以后加副本）必须共用一份，否则同一个定时任务会被重复执行。
+  # 关掉持久化：存的是可丢的租约与缓存，重启后重新抢即可。
+  redis:
+    image: redis:7-alpine
+    container_name: seed-redis
+    restart: always
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      # 不允许淘汰键：租约被 LRU 挤掉会让同一个任务被两个实例同时跑
+      - --maxmemory-policy
+      - noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - seed-net
+
   server:
     build:
       context: ..
@@ -29,6 +55,8 @@ services:
     restart: always
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     environment:
       PORT: 4000
@@ -41,6 +69,8 @@ services:
       DB_USER: root
       DB_PASS: ${DB_PASSWORD}
       DB_NAME: fullstack_seed
+      # 多实例共用运行态存储；留空则退回进程内（等价于单实例）
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES_IN: 7d
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}

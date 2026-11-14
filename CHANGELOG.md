@@ -1,5 +1,42 @@
 # CHANGELOG
 
+### 2026-11-14 定时任务加集群租约：多实例不再重复采集 / 重复出图
+
+ComfyUI 队列推进和 1688 定时采集都是「先查待处理，再处理」：两个进程同时 tick 会查到同一条记录，
+一个重复提交 ComfyUI 白烧算力、一个重复采集并多写一条 run 记录。客服调度早前已用 MySQL `GET_LOCK` 解决，
+这两处一直没有。AI 素材 / 内容生成 / 热点 / 提示词总结那几个 worker 已是 `SELECT ... FOR UPDATE` + workerId 抢占，
+不在此列。
+
+**1. 新增 `common/runtime/`（运行态存储 + 租约）**
+- `key-value.store.ts`：`KeyValueStore` 接口，两个实现——`MemoryKeyValueStore`（默认，单实例行为不变）、
+  `RedisKeyValueStore`（ioredis，`SET NX PX` 抢锁、Lua 比对令牌后删除）。
+- `ResilientKeyValueStore`：Redis 不可用时自动降级到进程内，每 10s 最多告警一次，恢复后自动切回；
+  生产环境 Redis 抖动不会把定时任务一起拖死。
+- `distributed-lease.ts`：`acquireLease` / `releaseLease` / `withLease` / `runScheduledTick`。
+  - 释放时比对持有者令牌：慢执行的旧持有者不会把新持有者的租约删掉（单测覆盖）。
+  - `runScheduledTick` 自己吞异常，避免 `setInterval` 里抛成 unhandledRejection。
+- `runtime.module.ts`：全局模块，退出时关闭 Redis 连接（否则容器优雅退出会挂着一个空闲连接）。
+
+**2. 接入两处 tick**
+| 位置 | 租约键 | TTL | 挡住的问题 |
+| --- | --- | --- | --- |
+| `comfyui/comfy-tasks.service.ts` | `tick:comfyui-tasks` | 15 分钟 | 同一任务被两个实例提交给 ComfyUI |
+| `channels/alibaba1688/ali1688-collection.service.ts` | `tick:ali1688-collection` | 10 分钟 | 同一条到期规则被采集两次、多写 run |
+
+**3. 部署**
+- `deploy/docker-compose.yml` 增加 `redis:7-alpine`（无持久化、128MB、`maxmemory-policy noeviction`——
+  租约被 LRU 挤掉等于锁丢了），`REDIS_URL` 默认 `redis://redis:6379`。
+- 单实例部署留空 `REDIS_URL` 即退回进程内；`server/.env.example` 与 `deploy/DEPLOY.md` 已注明。
+
+**踩到的坑**：内存实现的 `setIfAbsent` 最初写成 `await get()` 再 `set`，同一个 tick 并发发起三次抢占会全部成功
+（测试里 `peak === 3`），改成同步判断+写入后正确。Redis 客户端最初 `enableOfflineQueue: false`，
+启动瞬间连接未就绪的第一个 tick 直接报 `Stream isn't writeable` 并降级 10s，改成
+`enableOfflineQueue: true` + `commandTimeout: 1500` 后正常。
+
+**验证**：新增 23 条单测（存储实现 11 条、租约 8 条、降级 4 条）；全量 105 套件 / 1359 用例通过，`tsc` 通过。
+真 Redis 实测：两个独立进程同时抢同一把租约，只有 `acquired=true` 一个；32 次 tick 的 `SET`/`EVAL` 全部命中且结束后无残留键；
+带 `REDIS_URL` 启动日志输出「运行态存储：Redis」，不带则输出「进程内（单实例）」，两种模式均可正常启动。
+
 ### 2026-11-14 妙手失败分类：限流可退避、授权失效不再伪装成「服务不可用」
 
 在此之前，妙手任何失败都被压成一句 `502 妙手 API 暂时不可用`：

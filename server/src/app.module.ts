@@ -47,12 +47,15 @@ import { VisualPromptTemplatesModule } from './visual-prompt-templates/visual-pr
 import { HotTopicsModule } from './hot-topics/hot-topics.module';
 import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
+import { RuntimeModule } from './common/runtime/runtime.module';
 
 @Module({
   imports: [
     ModelEndpointsModule,
     // 写接口幂等（全局可用，@Idempotent + IdempotencyInterceptor）
     IdempotencyModule,
+    // 运行态存储（租约/短缓存）：配了 REDIS_URL 自动走 Redis，否则进程内
+    RuntimeModule,
     // 配置模块（全局），含 env 校验
     ConfigModule.forRoot({
       isGlobal: true,
@@ -86,6 +89,7 @@ import { IdempotencyModule } from './common/idempotency/idempotency.module';
         CHROMA_TENANT: Joi.string().allow('').default('default_tenant'),
         CHROMA_DATABASE: Joi.string().allow('').default('default_database'),
         CHROMA_TOKEN: Joi.string().allow('').default(''),
+        REDIS_URL: Joi.string().allow('').default(''),
         MIAOSHOU_APP_KEY: Joi.string().allow('').default(''),
         MIAOSHOU_APP_SECRET: Joi.string().allow('').default(''),
         ADMIN_PASSWORD: Joi.when('NODE_ENV', {

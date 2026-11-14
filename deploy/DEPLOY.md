@@ -129,6 +129,11 @@ docker compose exec mysql mysqldump -uroot -p"$DB_PASSWORD" fullstack_seed > bac
 
 ## 九、可选组件
 
+- **Redis**（`REDIS_URL`，默认 `redis://redis:6379`）：只用来存定时任务的集群租约，
+  保证多实例部署时同一个采集/出图/生成任务不会被两个进程同时执行。
+  compose 里已经带了一个 `redis` 容器（无持久化，128MB，`noeviction`）。
+  单实例部署可以留空 `REDIS_URL`，程序会退回进程内存储，行为与以前一致；
+  Redis 挂掉时也会自动降级并打一条 warn，不会阻塞业务。
 - **Chroma 向量库**（知识库检索用）：默认关闭。需要时单独起服务，并把 `CHROMA_URL` 指向它。
 - **AI 供应商**：登录后台在「AI 供应商」里配置 API Key 后，AI 客服 / Agent 功能才可用。
 - **客服 H5**：`customer-service-h5/` 是纯静态目录，需要时挂到 Nginx 另一个 location 即可。
