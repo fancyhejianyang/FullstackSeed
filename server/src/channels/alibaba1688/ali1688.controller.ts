@@ -91,6 +91,12 @@ export class Ali1688Controller {
     return this.collection.collect(body.items ?? [], 'manual');
   }
 
+  @Delete('collections/products/:id')
+  @RequirePermissions('Sourcing.update')
+  removeCollectedProduct(@Param('id', ParseIntPipe) id: number) {
+    return this.collection.removeProduct(id);
+  }
+
   @Get('collections/rules')
   @RequirePermissions('Sourcing.read')
   collectionRules() { return this.collection.listRules(); }

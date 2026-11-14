@@ -1,4 +1,6 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Ali1688CollectedProduct } from './entities/ali1688-collected-product.entity';
@@ -221,6 +223,13 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
       total, page, pageSize,
     };
   }
+  /** 删除采集记录。采集资料可再生（重新采集即可恢复），直接物理删除。 */
+  async removeProduct(id: number) {
+    const result = await this.products.delete(id);
+    if (!result.affected) throw new NotFoundException('采集记录不存在或已删除');
+    return { removed: result.affected };
+  }
+
   async listRules() { return this.rules.find({ order: { id: 'DESC' } }); }
   async listRuns(page = 1, pageSize = 20) {
     const [list, total] = await this.runs.findAndCount({ order: { createdAt: 'DESC' }, skip: (page - 1) * pageSize, take: pageSize });

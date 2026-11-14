@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import PageContainer from '@/components/PageContainer.vue';
 import Button from '@/components/Button.vue';
 import Input from '@/components/Input.vue';
@@ -12,6 +12,7 @@ import {
   getSourcingSites,
   getSourcingCapabilities,
   saveSourcingProducts,
+  deleteCollectedSourcingProduct,
   listCollectedSourcingProducts,
   listTemuShops,
   createTemuListingDraft,
@@ -94,6 +95,31 @@ async function loadCollectionRecords(targetPage = 1) {
     recordsPage.value = result.page;
   } finally {
     recordsLoading.value = false;
+  }
+}
+
+/** 删除采集记录：确认后物理删除，仅影响采集记录本身，已生成的 Temu 草稿不受影响 */
+async function removeCollectedRecord(row: { id: number; title: string }) {
+  try {
+    await ElMessageBox.confirm(`确定删除采集记录「${row.title.slice(0, 30)}${row.title.length > 30 ? '…' : ''}」吗？`, '删除采集记录', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    });
+  } catch {
+    return;
+  }
+  try {
+    await deleteCollectedSourcingProduct(row.id);
+    ElMessage.success('已删除');
+    // 当前页删空时回退一页，避免停在空页
+    const nextPage = collectedProducts.value.length === 1 && recordsPage.value > 1
+      ? recordsPage.value - 1
+      : recordsPage.value;
+    await loadCollectionRecords(nextPage);
+  } catch (error) {
+    const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
+    ElMessage.error(message || '删除失败，请重试');
   }
 }
 
@@ -560,6 +586,7 @@ onMounted(async () => {
           <template #default="scope">
             <el-button link type="primary" @click="openTemuShopPicker(scope.row.id)">转为 Temu 草稿</el-button>
             <el-button link type="primary" @click="openCollectedProduct(scope.row.detailUrl)">打开商品</el-button>
+            <el-button link type="danger" @click="removeCollectedRecord(scope.row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>

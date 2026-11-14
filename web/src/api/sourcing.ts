@@ -294,6 +294,10 @@ export function saveSourcingProducts(items: SourcingProduct[]) {
   return request.post<unknown, { saved: number }>('/channels/1688/collections/products', { items });
 }
 
+export function deleteCollectedSourcingProduct(id: number) {
+  return request.delete<unknown, { removed: number }>(`/channels/1688/collections/products/${id}`);
+}
+
 export function listCollectedSourcingProducts(params: { page?: number; pageSize?: number } = {}) {
   return request.get<unknown, { list: Array<{ id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string; productData: SourcingProduct; collectedAt: string; source: string; client?: string | null }>; total: number; page: number; pageSize: number }>('/channels/1688/collections/products', { params });
 }
