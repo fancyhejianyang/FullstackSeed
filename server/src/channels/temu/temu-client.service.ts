@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChannelRegion, resolveTemuHost, TEMU_ROUTER_PATH } from '../channels.constants';
 import { buildSignedTemuParams, TemuParams } from './temu-sign';
+import { waitForUpstreamSlot } from '../../common/runtime/upstream-throttle';
 
 /**
  * Temu 响应统一信封。
@@ -47,13 +48,12 @@ export interface TemuCallOptions {
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_RETRIES = 2;
-/** 同一个 host 的最小调用间隔，避免触发平台限流 */
+/** 同一个 host 的最小调用间隔，避免触发平台限流；TEMU_MIN_INTERVAL_MS=0 可关闭 */
 const MIN_INTERVAL_MS = 200;
 
 @Injectable()
 export class TemuClientService {
   private readonly logger = new Logger(TemuClientService.name);
-  private readonly hostGate = new Map<string, Promise<void>>();
 
   constructor(private readonly config: ConfigService) {}
 
@@ -95,15 +95,21 @@ export class TemuClientService {
   }
 
   /**
-   * 按 host 串行化 + 最小间隔，避免同一时刻并发打满平台限流。
+   * 按 host 排队 + 最小间隔，避免同一时刻并发打满平台限流。
+   *
+   * 以前是进程内的串行链：多实例下各排各的，加起来照样超。现在走运行态存储发号，
+   * 配了 REDIS_URL 后跨实例共享；排号失败就照常发（限流由重试兜住）。
    */
-  private async gate(host: string): Promise<void> {
-    const previous = this.hostGate.get(host) ?? Promise.resolve();
-    const current = previous
-      .catch(() => undefined)
-      .then(() => new Promise<void>((resolve) => setTimeout(resolve, MIN_INTERVAL_MS)));
-    this.hostGate.set(host, current);
-    await previous.catch(() => undefined);
+  private async throttle(host: string): Promise<void> {
+    const interval = Number(this.config.get('TEMU_MIN_INTERVAL_MS') ?? MIN_INTERVAL_MS);
+    if (!(interval > 0)) return;
+    try {
+      await waitForUpstreamSlot(`temu:${host}`, interval);
+    } catch (error) {
+      this.logger.warn(
+        `Temu 调用排队失败，直接发出：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private async postWithRetry<T>(
@@ -115,7 +121,7 @@ export class TemuClientService {
   ): Promise<TemuResponse<T>> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
-      await this.gate(host);
+      await this.throttle(host);
       try {
         const response = await fetch(`${host}${TEMU_ROUTER_PATH}`, {
           method: 'POST',
@@ -125,7 +131,8 @@ export class TemuClientService {
         });
 
         const text = await response.text();
-        if (response.status >= 500 && attempt < retries) {
+        // 429 和 5xx 都可以重试：429 表示请求未被执行，5xx 是网关侧失败，两者都没有副作用
+        if ((response.status === 429 || response.status >= 500) && attempt < retries) {
           lastError = new Error(`Temu 网关返回 HTTP ${response.status}`);
           await this.backoff(attempt);
           continue;

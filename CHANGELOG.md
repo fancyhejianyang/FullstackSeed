@@ -1,5 +1,23 @@
 # CHANGELOG
 
+### 2026-11-14 Temu / 1688 通道接入同一套限流基建：跨实例排队 + 429 重试
+
+把妙手那套「运行态存储排队 + 只重试 429/5xx」推广到另外两个渠道客户端，行为统一。
+
+**`channels/temu/temu-client.service.ts`**
+- 进程内串行链（`hostGate` Map）换成 `waitForUpstreamSlot('temu:<host>')`：多实例下原来各排各的，
+  加起来照样超平台限流；现在配了 `REDIS_URL` 就跨实例共享。间隔 `TEMU_MIN_INTERVAL_MS`（默认 200ms，0 关闭）。
+- 重试范围从「网络异常 + 5xx」扩到「网络异常 + 5xx + **429**」——429 表示请求未被执行，重试安全。
+- 重试耗尽后保留原始 HTTP 状态（`HTTP 502`），不再笼统报「网络请求失败」。
+
+**`channels/alibaba1688/ali1688-client.service.ts`**
+- 同上：`gateChain` 串行链 → `waitForUpstreamSlot('ali1688')`，间隔 `ALI1688_MIN_INTERVAL_MS`（默认 250ms，0 关闭），429 纳入重试。
+
+**验证**：两个客户端原本只有签名单测，本次补上行为测试共 14 条——
+Temu（成功信封 / `success=false` 折 `TemuApiError` / 429 重试 / 5xx 重试耗尽 / 4xx 不重试 / 非 JSON / mock）
+与 1688（双层 result 剥壳 / 网关级错误优先且 `isPermissionError` / 业务失败 / 429 重试 / 5xx / 4xx / mock）。
+全量 **110 套件 / 1418 用例**通过，`tsc` 通过；compose 配置项校验通过。
+
 ### 2026-11-14 妙手限流重试下沉到客户端：类目规则/店铺列表撞 429 不再直接报错
 
 **怎么发现的**：拿两个未缓存的类目并发调 `/category-rules`，第二个直接返回 429 `UPSTREAM_RATE_LIMIT`。

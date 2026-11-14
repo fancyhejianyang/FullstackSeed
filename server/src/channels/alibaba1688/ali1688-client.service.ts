@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ALI1688_APIS, Ali1688ApiName, Ali1688CountryCode } from './ali1688-endpoints';
 import { Ali1688Params, buildSignedAli1688Request } from './ali1688-sign';
+import { waitForUpstreamSlot } from '../../common/runtime/upstream-throttle';
 
 /**
  * 1688 网关响应。
@@ -62,13 +63,12 @@ export interface Ali1688CallOptions {
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_RETRIES = 2;
-/** 1688 按应用限流，串行 + 最小间隔比并发更安全 */
+/** 1688 按应用限流，排队 + 最小间隔比并发更安全；ALI1688_MIN_INTERVAL_MS=0 可关闭 */
 const MIN_INTERVAL_MS = 250;
 
 @Injectable()
 export class Ali1688ClientService {
   private readonly logger = new Logger(Ali1688ClientService.name);
-  private gateChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly config: ConfigService) {}
 
@@ -130,12 +130,22 @@ export class Ali1688ClientService {
     return result as T;
   }
 
-  private async gate(): Promise<void> {
-    const previous = this.gateChain;
-    this.gateChain = previous
-      .catch(() => undefined)
-      .then(() => new Promise<void>((resolve) => setTimeout(resolve, MIN_INTERVAL_MS)));
-    await previous.catch(() => undefined);
+  /**
+   * 按应用排队 + 最小间隔。以前是进程内串行链，多实例下各排各的，加起来照样超；
+   * 现在走运行态存储发号，配了 REDIS_URL 后跨实例共享，排号失败照常发（重试兜底）。
+   */
+  private async throttle(): Promise<void> {
+    const interval = Number(
+      this.config.get('ALI1688_MIN_INTERVAL_MS') ?? MIN_INTERVAL_MS,
+    );
+    if (!(interval > 0)) return;
+    try {
+      await waitForUpstreamSlot('ali1688', interval);
+    } catch (error) {
+      this.logger.warn(
+        `1688 调用排队失败，直接发出：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private async postWithRetry(
@@ -147,7 +157,7 @@ export class Ali1688ClientService {
   ): Promise<Ali1688Envelope> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
-      await this.gate();
+      await this.throttle();
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -157,7 +167,8 @@ export class Ali1688ClientService {
         });
 
         const text = await response.text();
-        if (response.status >= 500 && attempt < retries) {
+        // 429（限流，请求未执行）和 5xx（网关侧失败）重试安全；4xx 是参数问题，重试没意义
+        if ((response.status === 429 || response.status >= 500) && attempt < retries) {
           lastError = new Error(`1688 网关返回 HTTP ${response.status}`);
           await this.backoff(attempt);
           continue;

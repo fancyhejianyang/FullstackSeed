@@ -86,12 +86,16 @@ services:
       TEMU_APP_KEY: ${TEMU_APP_KEY:-}
       TEMU_APP_SECRET: ${TEMU_APP_SECRET:-}
       TEMU_ACCESS_TOKEN: ${TEMU_ACCESS_TOKEN:-}
+      # 同一站点的最小调用间隔（ms），配了 REDIS_URL 跨实例共享；0 关闭
+      TEMU_MIN_INTERVAL_MS: ${TEMU_MIN_INTERVAL_MS:-200}
       # 1688 货源：需要订购跨境解决方案后才有调用权限
       ALI1688_MOCK: ${ALI1688_MOCK:-true}
       ALI1688_APP_KEY: ${ALI1688_APP_KEY:-}
       ALI1688_APP_SECRET: ${ALI1688_APP_SECRET:-}
       ALI1688_ACCESS_TOKEN: ${ALI1688_ACCESS_TOKEN:-}
       ALI1688_REFRESH_TOKEN: ${ALI1688_REFRESH_TOKEN:-}
+      # 1688 按应用限流的最小调用间隔（ms），配了 REDIS_URL 跨实例共享；0 关闭
+      ALI1688_MIN_INTERVAL_MS: ${ALI1688_MIN_INTERVAL_MS:-250}
     volumes:
       - seed_uploads:/app/uploads
       - seed_storage:/app/storage
