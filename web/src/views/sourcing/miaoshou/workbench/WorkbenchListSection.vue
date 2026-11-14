@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { Delete } from '@element-plus/icons-vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import {
+  deleteMiaoshouFullItems,
+  deleteMiaoshouPublicItems,
   listMiaoshouFullBoxItems,
   listMiaoshouPublicItems,
   publishMiaoshouFullItems,
@@ -24,6 +27,8 @@ const emit = defineEmits<{
   (event: 'choose', row: MiaoshouFullItem | WorkRow): void;
   /** 切换采集箱来源：父组件要重置右侧编辑区 */
   (event: 'source-changed'): void;
+  /** 有商品被删除（含删除中的编辑对象 ID），父组件按需清掉右侧编辑区 */
+  (event: 'deleted', ids: number[]): void;
 }>();
 
 const PAGE_SIZE = 20;
@@ -33,8 +38,73 @@ const loading = ref(false);
 const pageNo = ref(1);
 const total = ref(0);
 const keyword = ref('');
-/** 列表勾选的全托采集箱明细 ID（collectBoxDetailId），批量发布用。 */
+/** 列表勾选的商品 ID：全托箱是 collectBoxDetailId（发布/删除都用它），公共箱是 commonCollectBoxDetailId。 */
 const selectedIds = ref<Set<number>>(new Set());
+
+function rowSelectedId(row: MiaoshouFullItem): number {
+  return source.value === 'fullBox' ? boxDetailId(row) : itemId(row);
+}
+
+const deleteLoading = ref(false);
+
+/** 删除勾选商品：妙手接口物理删除，不可恢复，必须二次确认 */
+async function deleteSelected() {
+  const ids = [...selectedIds.value];
+  if (!ids.length) return;
+  try {
+    await ElMessageBox.confirm(`确定删除选中的 ${ids.length} 个商品吗？删除后不可恢复。`, '删除采集商品', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    });
+  } catch { return; }
+  await doDelete(ids);
+}
+
+async function deleteOne(row: MiaoshouFullItem) {
+  const id = rowSelectedId(row);
+  if (!id) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${String(row.title || `商品 ${id}`).slice(0, 30)}」吗？删除后不可恢复。`,
+      '删除采集商品',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    );
+  } catch { return; }
+  await doDelete([id]);
+}
+
+async function doDelete(ids: number[]) {
+  deleteLoading.value = true;
+  try {
+    const response = source.value === 'fullBox'
+      ? await retryOnRateLimit(() => deleteMiaoshouFullItems(ids))
+      : await retryOnRateLimit(() => deleteMiaoshouPublicItems(ids));
+    if (response?.code !== 'success') {
+      throw new Error(response?.message || '妙手返回删除失败');
+    }
+    // 全托接口按条返回结果：successNum / failNum / errorMap（键为失败的 ID）
+    const payload = (response?.data ?? {}) as { successNum?: number; failNum?: number; errorMap?: Record<string, string>; errorMsg?: string };
+    const failedIds = Object.keys(payload?.errorMap ?? {}).map(Number);
+    const removedIds = ids.filter((id) => !failedIds.includes(id));
+    if (payload?.failNum) {
+      ElMessage.warning({
+        message: `删除完成：成功 ${payload.successNum ?? removedIds.length} 个，失败 ${payload.failNum} 个（${payload.errorMsg || '部分商品不存在或已删除'}）`,
+        duration: 8000,
+      });
+    } else {
+      ElMessage.success(`已删除 ${ids.length} 个商品`);
+    }
+    // 只通知真正删掉的 ID，父组件按需清掉正被编辑的对象
+    if (removedIds.length) emit('deleted', removedIds);
+    selectedIds.value = new Set([...selectedIds.value].filter((id) => !ids.includes(id)));
+    await loadItems();
+  } catch (error) {
+    toastError(error, '删除失败，请重试');
+  } finally {
+    deleteLoading.value = false;
+  }
+}
 const publishLoading = ref(false);
 
 const visibleRows = computed(() => {
@@ -133,10 +203,11 @@ defineExpose({ loadItems });
         <el-input v-model="keyword" size="small" placeholder="按标题或 ID 过滤" clearable />
         <el-button size="small" :loading="loading" @click="loadItems">刷新</el-button>
       </div>
-      <div v-if="source === 'fullBox' && selectedIds.size" class="batch-bar">
+      <div v-if="selectedIds.size" class="batch-bar">
         <span class="hint">已选 {{ selectedIds.size }} 个</span>
         <div class="batch-actions">
-          <el-button size="small" type="primary" :loading="publishLoading" @click="publishSelected">发布</el-button>
+          <el-button v-if="source === 'fullBox'" size="small" type="primary" :loading="publishLoading" @click="publishSelected">发布</el-button>
+          <el-button size="small" type="danger" plain :loading="deleteLoading" @click="deleteSelected">删除</el-button>
           <el-button size="small" text @click="clearSelection">取消</el-button>
         </div>
       </div>
@@ -147,15 +218,14 @@ defineExpose({ loadItems });
         v-for="row in visibleRows"
         :key="rowKey(row)"
         class="row"
-        :class="{ active: activeKey && rowKey(row) === activeKey, picked: selectedIds.has(boxDetailId(row)) }"
+        :class="{ active: activeKey && rowKey(row) === activeKey, picked: selectedIds.has(rowSelectedId(row)) }"
         @click="emit('choose', row)"
       >
         <el-checkbox
-          v-if="source === 'fullBox'"
           class="row-check"
-          :model-value="selectedIds.has(boxDetailId(row))"
+          :model-value="selectedIds.has(rowSelectedId(row))"
           @click.stop
-          @change="toggleSelect(boxDetailId(row))"
+          @change="toggleSelect(rowSelectedId(row))"
         />
         <el-image v-if="row.thumbnail || (row.imgUrls as string[] | undefined)?.[0]" :src="row.thumbnail || (row.imgUrls as string[])[0]" fit="cover" />
         <div v-else class="row-placeholder">无图</div>
@@ -165,6 +235,15 @@ defineExpose({ loadItems });
             ID {{ itemId(row) }}<span v-if="row.price"> · 采集价 {{ row.price }}</span><span v-if="rowShopIds(row, props.shopId).length"> · {{ rowShopIds(row, props.shopId).map((id) => shopName(props.shops, id)).join('、') }}</span>
           </div>
         </div>
+        <el-tooltip content="删除" placement="top">
+          <el-button
+            class="row-delete"
+            link
+            type="danger"
+            :icon="Delete"
+            @click.stop="deleteOne(row)"
+          />
+        </el-tooltip>
       </div>
       <el-empty v-if="!visibleRows.length && !loading" :description="source === 'fullBox' ? '全托采集箱暂无商品' : '公共箱没有未认领商品'" :image-size="70" />
     </el-scrollbar>
@@ -192,6 +271,8 @@ defineExpose({ loadItems });
 .row-main{min-width:0}
 .row-title{font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .row-meta{font-size:11px;color:var(--el-text-color-placeholder);margin-top:4px}
+.row-delete{flex:none;align-self:center;opacity:0;transition:opacity .15s}
+.row:hover .row-delete,.row-delete:focus-visible{opacity:1}
 .list-foot{padding:8px;border-top:1px solid var(--el-border-color-lighter);display:flex;justify-content:center}
 .hint{font-size:12px;color:var(--el-text-color-secondary)}
 </style>

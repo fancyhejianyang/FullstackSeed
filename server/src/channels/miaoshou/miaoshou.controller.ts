@@ -1,4 +1,14 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, UseInterceptors } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
+
+/** 删除类接口的 ID 列表校验：1..200 个正整数，超出与妙手开放接口限制一致 */
+function requirePositiveIntIds(value: unknown): number[] {
+  if (!Array.isArray(value) || !value.length) throw new BadRequestException('请提供要删除的 ID 列表');
+  if (value.length > 200) throw new BadRequestException('单次最多删除 200 条');
+  const ids = value.map((item) => Number(item));
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) throw new BadRequestException('ID 列表必须为正整数');
+  return ids;
+}
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -33,11 +43,21 @@ export class MiaoshouController {
   publicDetail(@Body() body: Record<string, unknown>) { return this.service.publicDetail(body); }
   @Post('public-collect-box/claim') @RequirePermissions('Sourcing.update')
   claimPublic(@Body() body: Record<string, unknown>) { return this.service.claimPublic(body); }
+  @Post('public-collect-box/delete') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '批量删除公共采集箱产品' })
+  deletePublicItems(@Body() body: { commonCollectBoxDetailIds?: unknown }) {
+    const ids = requirePositiveIntIds(body?.commonCollectBoxDetailIds);
+    return this.service.deletePublicItems({ commonCollectBoxDetailIds: ids });
+  }
 
   @Post('shops') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '获取妙手店铺列表' })
   shops(@Body() body: Record<string, unknown>) { return this.service.shops(body); }
   @Post('collect-box/list') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '读取 Temu 全托采集箱' })
   items(@Body() body: Record<string, unknown>) { return this.service.items(body); }
+  @Post('collect-box/delete') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '批量删除 Temu 全托采集箱产品' })
+  deleteItems(@Body() body: { detailIds?: unknown }) {
+    const ids = requirePositiveIntIds(body?.detailIds);
+    return this.service.deleteItems({ detailIds: ids });
+  }
   @Post('categories') @RequirePermissions('Sourcing.read')
   categories(@Body() body: Record<string, unknown>) { return this.service.categories(body); }
   @Post('categories/search') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '按名称或类目 ID 检索妙手末级类目' })

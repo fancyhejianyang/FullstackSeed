@@ -87,6 +87,16 @@ const totalPrice = computed(() => {
 });
 
 
+/** 列表里删除了商品：如果右侧正编辑的对象被删，清空编辑区避免继续对着幽灵数据操作 */
+function onItemsDeleted(deletedIds: number[]) {
+  if (!activeRow.value) return;
+  const deleted = new Set(deletedIds);
+  const activeId = Number(activeRow.value.collectBoxDetailId ?? activeRow.value.detailId ?? activeRow.value.commonCollectBoxDetailId ?? 0);
+  if (deleted.has(activeId) || deleted.has(Number(activeRow.value.commonCollectBoxDetailId ?? 0))) {
+    resetProduct();
+  }
+}
+
 function resetProduct() {
   activeRow.value = null; detail.value = null; result.value = null;
   activeSourceType.value = 'miaoshou';
@@ -451,6 +461,7 @@ defineExpose({
       :active-key="activeRow ? rowKey(activeRow) : null"
       @choose="chooseItem"
       @source-changed="resetProduct"
+      @deleted="onItemsDeleted"
     />
 
     <section class="pw-edit">

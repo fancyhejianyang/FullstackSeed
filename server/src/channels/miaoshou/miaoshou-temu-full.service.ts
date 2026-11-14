@@ -41,8 +41,12 @@ export class MiaoshouTemuFullService {
   publicItems(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.publicList, body); }
   publicDetail(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.publicDetail, body); }
   claimPublic(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.claimPublic, body); }
+  /** 批量删除公共采集箱产品（commonCollectBoxDetailIds，≤200） */
+  deletePublicItems(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.publicDelete, body); }
   shops(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.shops, body); }
   items(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.items, body); }
+  /** 批量删除 Temu 全托采集箱产品（detailIds，≤200） */
+  deleteItems(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.deleteItems, body); }
   categories(body: Record<string, unknown>) { return this.client.post(MIAOSHOU_FULL.categories, body); }
   /** 类目官方规则（实现见 MiaoshouCategoryService）。 */
   categoryRules(body: Record<string, unknown>) {

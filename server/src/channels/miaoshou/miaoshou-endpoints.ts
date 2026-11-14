@@ -3,6 +3,8 @@ export const MIAOSHOU_FULL = {
   publicList: '/open/v1/product/common_collect_box/common_collect_box/get_common_collect_box_list',
   publicDetail: '/open/v1/product/common_collect_box/common_collect_box/get_common_collect_box_detail',
   claimPublic: '/open/v1/product/common_collect_box/common_collect_box/claimed',
+  /** 批量删除公共采集箱产品：commonCollectBoxDetailIds（≤200） */
+  publicDelete: '/open/v1/product/common_collect_box/common_collect_box/batch_delete_common_collect_box_detail',
   shops: '/open/v1/product/shop/shop/get_shop_list',
   items: '/open/v1/product/collect_box/pddkj/collect_box/search_collect_box_detail_list',
   categories: '/open/v1/product/collect_box/pddkj/collect_box/get_category_tree_by_site',
@@ -16,4 +18,6 @@ export const MIAOSHOU_FULL = {
   publish: '/open/v1/product/collect_box/pddkj/move_collect/save_move_collect_task',
   publishRecords: '/open/v1/product/collect_box/pddkj/move_collect/search_move_collect_list',
   imageUpload: '/open/v1/product/picture/picture_space/upload_picture_link',
+  /** 批量删除 Temu 全托采集箱产品：detailIds（≤200） */
+  deleteItems: '/open/v1/product/collect_box/pddkj/collect_box/delete_collect_box_detail',
 } as const;

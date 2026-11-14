@@ -15,6 +15,12 @@ export interface MiaoshouFullItem {
 export const getMiaoshouConnection = () => request.get<unknown, { configured: boolean }>('/channels/miaoshou/temu-full/connection');
 export const listMiaoshouPublicItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/list', data);
 export const listMiaoshouFullBoxItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/list', data);
+
+/** 批量删除公共采集箱产品（妙手 batch_delete_common_collect_box_detail，≤200 条） */
+export const deleteMiaoshouPublicItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/delete', { commonCollectBoxDetailIds: ids });
+
+/** 批量删除 Temu 全托采集箱产品（妙手 delete_collect_box_detail，≤200 条） */
+export const deleteMiaoshouFullItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/delete', { detailIds: ids });
 export const listMiaoshouShops = () => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/shops', { platform: 'pddkj', site: 'PDDKJ', pageNo: 1, pageSize: 100 });
 export const getMiaoshouPublicDetail = (data: { commonCollectBoxDetailId: number }) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/detail', data);
 /** 类目检索：服务端在妙手 4.5 万节点类目树里按名称或 cid 检索末级类目。 */
