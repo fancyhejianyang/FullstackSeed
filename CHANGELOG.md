@@ -1,5 +1,25 @@
 # CHANGELOG
 
+### 2026-11-14 代码评审 P0 修复：补齐迁移 + 模型调用兜底超时
+
+评审发现生产 `synchronize=false` 但模板表从未有过迁移，AI 调用也没有服务端超时。
+
+- **新增迁移** `1795000000000-CreateMiaoshouTemuTemplates`：按实体定义创建
+  `miaoshou_temu_templates`（此前只由开发环境 synchronize 建表），并对更早建过表、
+  缺 `defaultPackage` 列的环境做列级兜底；`1795000100000-AddAli1688BrowserTokenLastClient`
+  补多浏览器采集需要的 `lastClient` 列，两条迁移都幂等（可重复执行）。
+- **验证方式**：在临时空库上执行 `up()` 两次 → 建表 23 列齐全；模拟旧 synchronize 表 →
+  正确补 `defaultPackage`；令牌表补 `lastClient` 只加一次；`down()` 可回滚。验证库已删除。
+- **模型调用超时**：`fetchWithExecution` 原来只挂客户端取消信号，模型端挂起会让请求无限等待。
+  现在叠加 `AbortSignal.timeout`（默认 180 秒，`AI_REQUEST_TIMEOUT_MS` 可配），
+  超时抛 504 并给出可读原因；客户端主动取消仍走原取消路径，不误报成超时。
+- **测试**：新增 `knowledge-ai-providers-timeout.spec.ts`（挂起服务 + 已取消信号两条用例）；
+  `knowledge-ai-cancellation.spec.ts` 的断言从「同一个 signal 对象」改为「信号互相隔离」，
+  与新的组合语义一致。全量回归仍为原有的 4 套件 / 13 用例失败，无新增失败。
+- **待办（P0-1 未完全解决）**：迁移链本身缺少基线——最早的一批迁移会 `ALTER` 一张从未被
+  任何迁移创建的表（如 `knowledge_retrieval_configs`），空库 `migration:run` 会在中途失败。
+  需要补一个 `InitialSchema` 基线迁移（从已知良好的库导出），或把历史迁移改成幂等。
+
 ### 2026-11-13 1688 采集插件支持 Edge / Chrome 双浏览器同时采集
 
 原先插件只被当成「一个浏览器的一份工具」：令牌不区分来源，两个浏览器采到同一件商品时后写入的会整份覆盖前一次，
