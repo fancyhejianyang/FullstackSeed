@@ -279,6 +279,28 @@ onMounted(async () => {
       </nav>
       <div class="side-foot">
         <div class="side-field">
+          <label>生成模板</label>
+          <el-select
+            :model-value="activeTemplateId"
+            size="small"
+            filterable
+            placeholder="选择生成模板"
+            @update:model-value="(value: any) => { if (value) activeTemplateId = value }"
+          >
+            <el-option
+              v-for="tpl in templates"
+              :key="tpl.id"
+              :value="tpl.id"
+              :label="tpl.name"
+            >
+              <span class="opt-name">{{ tpl.name }}<span class="opt-model">{{ tpl.categoryPath || '未绑定类目' }}</span></span>
+            </el-option>
+          </el-select>
+          <p v-if="!templates.length" class="side-tip">
+            暂无模板，去「智能模板」新建
+          </p>
+        </div>
+        <div class="side-field">
           <label>内容创作 AI 配置</label>
           <el-select
             :model-value="settings.aiConfigId"
