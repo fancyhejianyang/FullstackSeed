@@ -1,5 +1,21 @@
 # CHANGELOG
 
+### 2026-11-14 继续拆分：Agent 工作台组件化、知识库服务抽纯函数模块
+
+**前端 `agent-workspace/Index.vue`（1644 → 1199 行）**
+
+- `components/AgentSidebar.vue`：智能体选择、新建会话、历史列表、调试面板（aside 容器与 `v-loading` 留在父组件）
+- `components/AgentPendingQueue.vue`：待发送消息队列（状态文案、重试/取消）
+- `use-agent-media.ts`：图片附件全流程（选择/上传/粘贴）——「上下文版本 + agentId + 已销毁」三重核对逻辑整体搬出，
+  暴露 `getContextVersion()` / `isPreparingMedia()` 供发送流程核对；发送与媒体并发建会话的互斥标志保持原语义
+
+**后端 `knowledge-bases.service.ts`（3458 → 3093 行）**
+
+- `markdown-splitting.ts`：Markdown 分片全部纯函数（splitMarkdown、结构块提取、段落/定长切分、normalize、
+  超时控制、文件后缀校验、分类树后代收集），原有 3 条 service 方法测试改为直调模块函数
+- `vector-payload.ts`：向量 ID / 拼接文本 / 元数据拼装（chromadb Metadata）
+- 新增 22 条单测覆盖 overlap 携带、表格不合并、超时抛错、URL 解码、树遍历等边界；全量 112 套件 / 1440 用例
+
 ### 2026-11-14 前端三大文件拆分：工作台 / 商品表 / 知识库视图
 
 仓库里最大的三个前端文件按职责拆开，全部保持对外行为不变（vue-tsc + 生产构建通过）。

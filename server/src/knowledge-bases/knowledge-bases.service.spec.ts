@@ -3,6 +3,11 @@ import { validate } from 'class-validator';
 import { KnowledgeChunkConfig } from '../knowledge-chunk-configs/entities/knowledge-chunk-config.entity';
 import { QueryKnowledgeBaseDto } from './dto/knowledge-base.dto';
 import { KnowledgeBasesService } from './knowledge-bases.service';
+import {
+  buildDocumentParseSystemPrompt,
+  normalizeKnowledgeMarkdown,
+  splitMarkdown,
+} from './markdown-splitting';
 
 interface QueryBuilderMock {
   orderBy: jest.Mock;
@@ -94,14 +99,14 @@ describe('KnowledgeBasesService structured markdown parsing', () => {
     expect(service.resolveParseMode('manual')).toBe('ai');
 
     const prompt =
-      service.buildDocumentParseSystemPrompt('保留产品型号和单位。');
+      buildDocumentParseSystemPrompt('保留产品型号和单位。');
     expect(prompt).toContain('保留产品型号和单位。');
     expect(prompt).toContain('输出必须是可直接用于知识库分片的 Markdown 正文');
     expect(prompt).toContain('不得补充、猜测或编造');
   });
 
   it('keeps Markdown heading paths and tables as structured chunks', () => {
-    const chunks = service.splitMarkdown(
+    const chunks = splitMarkdown(
       [
         '# 售后服务',
         '',
@@ -135,7 +140,7 @@ describe('KnowledgeBasesService structured markdown parsing', () => {
   });
 
   it('wraps unstructured parser output in a Markdown document heading', () => {
-    expect(service.normalizeKnowledgeMarkdown('第一段内容', '产品手册')).toBe(
+    expect(normalizeKnowledgeMarkdown('第一段内容', '产品手册')).toBe(
       '# 产品手册\n\n第一段内容',
     );
   });
