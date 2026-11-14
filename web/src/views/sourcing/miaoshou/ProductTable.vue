@@ -18,6 +18,16 @@ import { dropResult, resultOf, setResult, setTask, taskOf } from './taskStore';
 import type { SkuRow, TemuTemplate, WorkRow, WriteRecord } from './types';
 import type { WorkbenchSettings } from './templateStore';
 import PreviewDialog from './PreviewDialog.vue';
+import {
+  PHASE_TEXT,
+  PHASE_TYPE,
+  fromMiaoshou,
+  fromSourcing,
+  parseTime,
+  shopName,
+  timeText,
+} from './workbench/table-rows';
+import { apiErrorText, retryOnRateLimit, toastError } from './workbench/request-utils';
 
 const props = defineProps<{
   shopId?: number;
@@ -75,111 +85,6 @@ const targetImageCount = computed(() => Math.max(1, Number(props.settings.imageC
 const sourceLabel = computed(() => ({ fullBox: '妙手全托箱', noClaimed: '公共采集箱', ali1688: '1688 采集库' })[source.value]);
 
 function resultData(response: any): any { return response?.data?.data ?? response?.data ?? response; }
-function apiErrorText(error: unknown): string {
-  const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
-  if (typeof message === 'string' && message) return message;
-  return error instanceof Error ? error.message : '';
-}
-function toastError(error: unknown, fallback: string) {
-  ElMessage.error({ message: apiErrorText(error) || fallback, grouping: true });
-}
-async function retryOnRateLimit<T>(run: () => Promise<T>, attempts = 2): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try { return await run(); } catch (error) {
-      if (attempt >= attempts || !apiErrorText(error).includes('频率超限')) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1400));
-    }
-  }
-}
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function shopName(id: number): string {
-  const hit = props.shops.find((shop) => Number(shop.shopId) === Number(id));
-  return hit?.platformShopName || hit?.shopNick || String(id);
-}
-function timeText(value: number): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  const pad = (input: number) => String(input).padStart(2, '0');
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-function parseTime(value: unknown): number {
-  if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
-  const text = String(value ?? '').trim().replace(' ', 'T');
-  const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-/** 妙手采集箱行 → 统一行结构 */
-function fromMiaoshou(item: Record<string, any>): WorkRow {
-  const itemId = Number(item.commonCollectBoxDetailId ?? item.detailId ?? item.collectBoxDetailId ?? item.id ?? 0) || 0;
-  const boxId = Number(item.collectBoxDetailId ?? item.detailId ?? 0) || 0;
-  const images = Array.isArray(item.imgUrls) && item.imgUrls.length
-    ? (item.imgUrls as string[]).filter(Boolean)
-    : (item.thumbnail ? [String(item.thumbnail)] : []);
-  const shopIds = (Array.isArray(item.collectBoxDetailShopList) ? item.collectBoxDetailShopList : [])
-    .map((shop: any) => Number(shop?.shopId))
-    .filter((id: number) => Number.isFinite(id) && id > 0);
-  return {
-    key: `${itemId}-${boxId}`,
-    kind: 'miaoshou',
-    id: boxId || itemId,
-    title: String(item.title ?? `商品 ${itemId}`),
-    images,
-    shopIds,
-    updatedAt: parseTime(item.gmtCreate ?? item.updateTime ?? item.updateAt ?? item.createdAt),
-    raw: item,
-    payload: null,
-  };
-}
-
-/** 15×8 的占位图 / svg 图标不能当商品图，前端也要挡一层，否则列表里全是破图 */
-function isPlaceholderImage(url: string): boolean {
-  if (!url) return true;
-  if (/\.svg(\?|#|$)/i.test(url)) return true;
-  const tps = url.match(/tps-(\d+)-(\d+)/i);
-  return Boolean(tps && (Number(tps[1]) < 120 || Number(tps[2]) < 120));
-}
-
-/** 1688 采集库行 → 统一行结构（字段来自 ali1688_collected_products） */
-const COMPANY_NAME = /(有限公司|有限责任公司|股份公司|工厂|厂|商行|经营部|贸易商|旗舰店|专营店)$/;
-
-/** 插件偶尔把公司名当标题存下来，列表里也要修，不然用户一眼看不出这是什么商品 */
-function sourceTitle(item: { title?: string; offerId: string }, data: Record<string, any>): string {
-  const tidy = (value: unknown) => String(value ?? '')
-    .replace(/\s*[-_|]\s*(阿里巴巴|1688).*$/i, '')
-    .replace(/^\s*【[^】]{1,20}】\s*/, '')
-    .trim();
-  const raw = tidy(item.title);
-  const page = tidy(data?.raw?.pageTitle);
-  if ((!raw || raw.length < 6 || COMPANY_NAME.test(raw)) && page) return page;
-  return raw || `1688 商品 ${item.offerId}`;
-}
-
-function fromSourcing(item: {
-  id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string;
-  productData?: Record<string, any>; collectedAt: string; source?: string;
-}): WorkRow {
-  const data = (item.productData ?? {}) as Record<string, any>;
-  const snapshot = (data.raw ?? {}) as Record<string, any>;
-  const candidates: string[] = [];
-  if (item.imageUrl) candidates.push(item.imageUrl);
-  if (Array.isArray(data.imgUrls)) candidates.push(...data.imgUrls);
-  if (Array.isArray(snapshot.imageUrls)) candidates.push(...snapshot.imageUrls);
-  const images = [...new Set(candidates.filter((url) => typeof url === 'string' && !isPlaceholderImage(url)))];
-  return {
-    key: `ali-${item.offerId}`,
-    kind: 'ali1688',
-    id: Number(item.offerId) || 0,
-    title: sourceTitle(item, data),
-    images,
-    // 1688 商品还没认领店铺，写入时用当前选择的店铺
-    shopIds: props.shopId ? [props.shopId] : [],
-    updatedAt: parseTime(item.collectedAt),
-    raw: { ...item, productData: data },
-    payload: data,
-  };
-}
 
 function imagesOf(row: WorkRow): string[] {
   return row.images;
@@ -187,13 +92,6 @@ function imagesOf(row: WorkRow): string[] {
 function imageCountOf(row: WorkRow): number {
   return row.images.length + (extraImages.get(row.key)?.length ?? 0);
 }
-
-const PHASE_TEXT: Record<string, string> = {
-  idle: 'SKU 未生成', queued: '排队中', running: 'AI 生成中', ready: 'SKU 已生成', missing: '待补齐', failed: '处理失败', written: '已写入妙手',
-};
-const PHASE_TYPE: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
-  idle: 'info', queued: 'info', running: 'primary', ready: 'success', missing: 'warning', failed: 'danger', written: 'success',
-};
 
 /** 状态优先级：显式任务态 > 写入台账 > 未处理。 */
 function phaseOf(row: WorkRow): ReturnType<typeof taskOf>['phase'] {
