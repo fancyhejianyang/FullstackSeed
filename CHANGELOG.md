@@ -1,5 +1,17 @@
 # CHANGELOG
 
+### 2026-11-14 Agent 工作台服务抽纯函数模块：工具策略 / 元数据 / 文案与清洗
+
+`agent-apps/agent-workspace.service.ts`（2850 → 2647 行）按 knowledge-bases 的同一手法抽零依赖纯函数：
+
+- `agent-tool-policy.ts`：工具不可用原因的逐层判定（未接执行器 → 未授权 → 写入开关 → 指令停用 → 员工权限）、
+  `buildAgentSystemPrompt`（含平台执行边界常量）、权限判定与工具键映射。提示词与权限校验共用同一份判定，口径不会分叉
+- `agent-execution-metadata.ts`：执行记录的配置快照与 configVersion 哈希、租约到期时间
+- `agent-context-messages.ts`：查询/待确认操作的面向员工文案、SKU 数据清洗
+  （规格参数防原型链污染、条数与长度限制；productId/productName 查库核实留在服务）
+- 新增 23 条单测（判定顺序、原型链键过滤、configVersion 稳定性等）；
+  既有 3 条 `Reflect.get(service, 'method')` 测试改为直调模块函数；全量 115 套件 / 1463 用例
+
 ### 2026-11-14 继续拆分：Agent 工作台组件化、知识库服务抽纯函数模块
 
 **前端 `agent-workspace/Index.vue`（1644 → 1199 行）**

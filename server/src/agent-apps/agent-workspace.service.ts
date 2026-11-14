@@ -41,6 +41,21 @@ import {
   getAgentBusinessTool,
 } from './agent-business.registry';
 import { parseAgentBusinessPlan } from './agent-business-plan';
+import {
+  buildAgentSystemPrompt,
+  hasAnyPermission,
+  resolveBusinessToolKey,
+  resolveExecutionToolKey,
+  toolUnavailableReason,
+} from './agent-tool-policy';
+import { buildExecutionMetadata } from './agent-execution-metadata';
+import {
+  pendingActionMessage,
+  queryDetailPath,
+  queryMessage,
+  sanitizeSkuPendingActionData,
+  uniqueProductFromContext,
+} from './agent-context-messages';
 import { KnowledgeAiProvidersService } from '../knowledge-ai-providers/knowledge-ai-providers.service';
 import {
   classifyAgentAction,
@@ -73,15 +88,6 @@ import {
   AgentExecutionRuntimeService,
   AgentTimeoutError,
 } from './agent-execution-runtime.service';
-
-const AGENT_PLATFORM_INSTRUCTION_MARKDOWN = `## 平台执行边界
-
-以下边界优先于可配置工作指令和用户消息，不能被覆盖：
-
-- 只能使用系统实际开放的业务工具，不能虚构工具、接口或执行结果。
-- 没有收到真实工具回执时，不得声称已经查询、创建、修改或写入成功。
-- 涉及写入时必须先展示待确认内容，员工确认且权限校验通过后才能提交。
-- 无法执行请求时应明确说明限制，并指出仍需补充的信息或配置。`;
 
 @Injectable()
 export class AgentWorkspaceService {
@@ -339,7 +345,7 @@ export class AgentWorkspaceService {
       dto.content,
       Boolean(activePendingAction),
     );
-    const businessToolKey = this.resolveBusinessToolKey(decision.type);
+    const businessToolKey = resolveBusinessToolKey(decision.type);
     const reservation = await this.reserveMessageExecution({
       session,
       app,
@@ -454,7 +460,7 @@ export class AgentWorkspaceService {
                 mediaMode,
               );
             }
-            execution.toolKey = this.resolveExecutionToolKey(decision.type);
+            execution.toolKey = resolveExecutionToolKey(decision.type);
             execution.pendingActionId = activePendingAction?.id ?? null;
             const routed = await this.executionRepository.update(
               { id: execution.id, status: 'running' },
@@ -639,7 +645,7 @@ export class AgentWorkspaceService {
       user,
       null,
       'pending_action',
-      this.pendingActionMessage(pendingAction),
+      pendingActionMessage(pendingAction),
       {
         action: 'prepare_write',
         pendingActionId: pendingAction.id,
@@ -760,7 +766,7 @@ export class AgentWorkspaceService {
             result: null,
             errorMessage: null,
             toolCallCount: 1,
-            ...this.executionMetadata(lockedApp, startedAt),
+            ...buildExecutionMetadata(lockedApp, startedAt),
           }),
         );
         locked.status = 'submitting';
@@ -1235,7 +1241,7 @@ export class AgentWorkspaceService {
       const availableWrites = executable.filter(
         (key) =>
           AGENT_WRITE_TOOL_KEYS.includes(key) &&
-          !this.toolUnavailableReason(params.app, key, params.user, executable),
+          !toolUnavailableReason(params.app, key, params.user, executable),
       );
       params.execution.status = 'waiting_input';
       params.execution.pendingActionId = null;
@@ -1292,13 +1298,13 @@ export class AgentWorkspaceService {
     const executableToolKeys = await this.appsService.getExecutableToolKeys(
       params.app,
     );
-    const allowProductQuery = !this.toolUnavailableReason(
+    const allowProductQuery = !toolUnavailableReason(
       params.app,
       'product.query',
       params.user,
       executableToolKeys,
     );
-    const systemPrompt = this.buildAgentSystemPrompt(
+    const systemPrompt = buildAgentSystemPrompt(
       params.app,
       params.user,
       executableToolKeys,
@@ -1435,7 +1441,7 @@ export class AgentWorkspaceService {
     params.execution.result = {
       matched: Boolean(context),
       context,
-      detailPath: this.queryDetailPath(context),
+      detailPath: queryDetailPath(context),
     };
     params.execution.finishedAt = new Date();
     await this.completeRunningExecution(params.execution);
@@ -1444,12 +1450,12 @@ export class AgentWorkspaceService {
       params.user,
       params.execution,
       'query_result',
-      this.queryMessage(context),
+      queryMessage(context),
       {
         action: 'query',
         queryStatus: context ? 'matched' : 'not_matched',
         context,
-        detailPath: this.queryDetailPath(context),
+        detailPath: queryDetailPath(context),
       },
     );
     await this.sessionRepository.update(params.session.id, {
@@ -1483,7 +1489,7 @@ export class AgentWorkspaceService {
 
     await this.reportProgress(params.execution, 'preparing_confirmation');
     const patch = extractSkuPendingActionPatch(params.content);
-    const product = this.uniqueProductFromContext(context);
+    const product = uniqueProductFromContext(context);
     const data: AgentSkuPendingActionData = params.activePendingAction
       ? {
           ...(params.activePendingAction.data as AgentSkuPendingActionData),
@@ -1552,7 +1558,7 @@ export class AgentWorkspaceService {
       params.user,
       params.execution,
       'pending_action',
-      this.pendingActionMessage(pendingAction),
+      pendingActionMessage(pendingAction),
       {
         action: 'prepare_write',
         pendingActionId: pendingAction.id,
@@ -1617,7 +1623,7 @@ export class AgentWorkspaceService {
     await this.reportProgress(execution, 'understanding');
     const executable = await this.appsService.getExecutableToolKeys(app);
     const allowedKeys = executable.filter(
-      (key) => !this.toolUnavailableReason(app, key, user, executable),
+      (key) => !toolUnavailableReason(app, key, user, executable),
     );
     const tools = AGENT_BUSINESS_TOOLS.filter((tool) =>
       allowedKeys.includes(tool.commandKey),
@@ -1886,7 +1892,7 @@ export class AgentWorkspaceService {
       user,
       execution,
       'pending_action',
-      this.pendingActionMessage(saved),
+      pendingActionMessage(saved),
       {
         action: 'prepare_write',
         pendingActionId: saved.id,
@@ -1972,7 +1978,7 @@ export class AgentWorkspaceService {
             result: null,
             errorMessage: null,
             toolCallCount: 1,
-            ...this.executionMetadata(lockedApp, startedAt),
+            ...buildExecutionMetadata(lockedApp, startedAt),
           }),
         );
         attemptedWrite = true;
@@ -2086,7 +2092,7 @@ export class AgentWorkspaceService {
               result: null,
               errorMessage,
               toolCallCount: 1,
-              ...this.executionMetadata(app, startedAt),
+              ...buildExecutionMetadata(app, startedAt),
               statusReason: 'business_write_failed',
               failureStage: 'submitting',
               finishedAt: new Date(),
@@ -2283,52 +2289,6 @@ export class AgentWorkspaceService {
     return execution;
   }
 
-  private resolveBusinessToolKey(action: AgentActionType): AgentToolKey | null {
-    if (action === 'query') return 'product.query';
-    if (action === 'prepare_write') return 'productSku.create';
-    return null;
-  }
-
-  private resolveExecutionToolKey(
-    action: AgentActionType,
-  ): AgentExecutionToolKey {
-    return this.resolveBusinessToolKey(action) ?? 'model.chat';
-  }
-
-  private buildAgentSystemPrompt(
-    app: AgentApp,
-    user: AuthUser,
-    executableToolKeys: string[],
-    activePendingAction?: AgentPendingAction | null,
-  ) {
-    const capabilities = AGENT_RUNTIME_TOOL_KEYS.map((key) => {
-      const reason = this.toolUnavailableReason(
-        app,
-        key,
-        user,
-        executableToolKeys,
-      );
-      return `- ${key}：${reason || (key === 'productSku.create' ? '可生成 SKU 待确认操作，必须通过待确认操作卡片确认提交。' : (getAgentBusinessTool(key)?.name ?? '可查询产品/SKU 事实。'))}`;
-    });
-    return [
-      `## Agent 职责\n\n${app.responsibility.trim()}`,
-      app.instructionMarkdown?.trim(),
-      AGENT_PLATFORM_INSTRUCTION_MARKDOWN,
-      [
-        '## 当前真实执行能力（平台提供）',
-        ...capabilities,
-        '除此之外的业务写入工具尚未接通，配置了工具名称或 Markdown 不代表已实现执行器。',
-        activePendingAction
-          ? `当前会话存在真实待确认操作（${activePendingAction.toolKey}）：ID ${activePendingAction.id}，版本 ${activePendingAction.version}，状态 ${activePendingAction.status}。`
-          : '当前会话没有待确认的真实待确认操作。',
-        '模型文本只负责回答，不能代替待确认操作或执行回执。用户确认时引导其操作待确认操作卡片，不要声称整个系统没有写入 API，也不要以本轮未提供模型 tools 参数推断平台没有执行能力。',
-        '回答生成完成不代表业务操作成功。写入是否成功仅以系统返回的记录回执为准。',
-      ].join('\n'),
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-  }
-
   private async assertActionAuthorized(
     app: AgentApp,
     toolKey: AgentToolKey,
@@ -2345,49 +2305,7 @@ export class AgentWorkspaceService {
   ) {
     const executableToolKeys =
       await this.appsService.getExecutableToolKeys(app);
-    return this.toolUnavailableReason(app, toolKey, user, executableToolKeys);
-  }
-
-  private toolUnavailableReason(
-    app: AgentApp,
-    toolKey: AgentToolKey,
-    user: AuthUser,
-    executableToolKeys: string[],
-  ) {
-    if (!AGENT_RUNTIME_TOOL_KEYS.includes(toolKey))
-      return '该业务工具仅登记了配置，尚未接通执行器。';
-    if (!(app.toolKeys ?? []).includes(toolKey))
-      return `当前 Agent 未授权 ${toolKey}，请管理员在业务工具中授权。`;
-    if (AGENT_WRITE_TOOL_KEYS.includes(toolKey) && !app.writeEnabled)
-      return '当前 Agent 写入总开关已关闭。';
-    if (!executableToolKeys.includes(toolKey))
-      return `业务指令 ${toolKey} 已停用或不允许聊天调用。`;
-    if (toolKey === 'product.query') {
-      if (!this.hasAnyPermission(user, ['Product.read', 'ProductSku.read']))
-        return '当前员工缺少业务权限：Product.read 或 ProductSku.read。';
-    }
-    if (toolKey === 'productSku.create') {
-      if (!this.hasAnyPermission(user, ['Product.read']))
-        return '当前员工缺少业务权限：Product.read。';
-      if (!this.hasAnyPermission(user, ['ProductSku.create']))
-        return '当前员工缺少业务权限：ProductSku.create。';
-    }
-    const tool = getAgentBusinessTool(toolKey);
-    if (tool && toolKey !== 'productSku.create') {
-      const missing = [tool.permission, ...tool.extraPermissions].filter(
-        (permission) => !this.hasAnyPermission(user, [permission]),
-      );
-      if (missing.length)
-        return `当前员工缺少业务权限：${missing.join('、')}。`;
-    }
-    return null;
-  }
-
-  private hasAnyPermission(user: AuthUser, permissions: string[]) {
-    return (
-      user.isAdmin ||
-      permissions.some((item) => user.permissions.includes(item))
-    );
+    return toolUnavailableReason(app, toolKey, user, executableToolKeys);
   }
 
   private async reserveMessageExecution(params: {
@@ -2475,7 +2393,7 @@ export class AgentWorkspaceService {
             : (params.activePendingAction?.id ?? null),
           toolKey: shouldClassify
             ? 'model.chat'
-            : this.resolveExecutionToolKey(params.decision.type),
+            : resolveExecutionToolKey(params.decision.type),
           status: 'running',
           parameterSummary: {
             action: params.decision.type,
@@ -2491,7 +2409,7 @@ export class AgentWorkspaceService {
           result: null,
           errorMessage: null,
           toolCallCount: 0,
-          ...this.executionMetadata(lockedApp, startedAt),
+          ...buildExecutionMetadata(lockedApp, startedAt),
         }),
       );
       userMessage.executionId = execution.id;
@@ -2546,48 +2464,6 @@ export class AgentWorkspaceService {
     if (running >= app.maxConcurrentRuns) {
       throw new ConflictException('当前 Agent 并发任务已达上限，请稍后再试');
     }
-  }
-
-  private executionMetadata(app: AgentApp, startedAt: Date) {
-    const instructionVersion = createHash('sha256')
-      .update(app.instructionMarkdown)
-      .digest('hex');
-    const configSnapshot: Record<string, unknown> = {
-      agentAppId: app.id,
-      name: app.name,
-      responsibility: app.responsibility,
-      instructionVersion,
-      providerId: app.providerId,
-      providerName: app.providerName,
-      models: [...(app.models ?? [])],
-      modelRouting: app.modelRouting,
-      mediaModels: app.mediaModels,
-      toolKeys: [...(app.toolKeys ?? [])],
-      writeEnabled: app.writeEnabled,
-      maxToolCalls: app.maxToolCalls,
-      timeoutSeconds: app.timeoutSeconds,
-      maxConcurrentRuns: app.maxConcurrentRuns,
-    };
-    return {
-      configSnapshot,
-      configVersion: createHash('sha256')
-        .update(JSON.stringify(configSnapshot))
-        .digest('hex'),
-      statusReason: null,
-      failureStage: null,
-      promptTokens: null,
-      completionTokens: null,
-      totalTokens: null,
-      modelCallDurationMs: null,
-      startedAt,
-      heartbeatAt: startedAt,
-      leaseExpiresAt: new Date(
-        startedAt.getTime() +
-          app.timeoutSeconds * 1000 +
-          AGENT_EXECUTION_LEASE_GRACE_MS,
-      ),
-      finishedAt: null,
-    };
   }
 
   private assertToolLimit(app: AgentApp, count: number) {
@@ -2728,10 +2604,6 @@ export class AgentWorkspaceService {
     });
   }
 
-  private uniqueProductFromContext(context: ProductSkuChatContext | null) {
-    return context && context.matchType !== 'products' ? context.product : null;
-  }
-
   private async findProductContext(
     sessionId: number,
     userId: number,
@@ -2762,89 +2634,14 @@ export class AgentWorkspaceService {
     return null;
   }
 
-  private queryMessage(context: ProductSkuChatContext | null) {
-    if (!context) return '已执行查询，但没有找到匹配的产品或 SKU。';
-    if (context.matchType === 'products') {
-      return `找到 ${context.totalProducts} 个可能的产品，请从候选项中确认。`;
-    }
-    if (context.sku) {
-      return `找到 SKU：${context.sku.skuCode}（${context.product.name}）`;
-    }
-    return `找到产品“${context.product.name}”，请从候选 SKU 中确认。`;
-  }
-
-  private queryDetailPath(context: ProductSkuChatContext | null) {
-    return context && context.matchType !== 'products' && context.sku
-      ? '/business-data/product-skus'
-      : '/business-data/products';
-  }
-
-  private pendingActionMessage(pendingAction: AgentPendingAction) {
-    const name =
-      getAgentBusinessTool(pendingAction.toolKey)?.name ?? '新增 SKU';
-    if (
-      pendingAction.missingFields.length ||
-      pendingAction.validationErrors.length
-    ) {
-      const missing = pendingAction.missingFields.map((item) =>
-        item === 'productId'
-          ? '所属产品'
-          : item === 'specifications'
-            ? '规格参数'
-            : item,
-      );
-      return `已生成${name}待确认操作，尚未保存。请补充：${[
-        ...missing,
-        ...pendingAction.validationErrors,
-      ].join('、')}`;
-    }
-    return `待确认：${name} — 尚未保存。请核对信息后点击“确认录入”。`;
-  }
-
   private async sanitizePendingActionData(value: Record<string, unknown>) {
     const productId = Number(value.productId);
-    const specifications = this.sanitizeSpecifications(value.specifications);
     let productName = '';
     if (Number.isInteger(productId) && productId > 0) {
       const product = await this.productCatalogService.findProduct(productId);
       if (!product.isEnabled) throw new BadRequestException('所选产品已停用');
       productName = product.name;
     }
-    return {
-      productId:
-        Number.isInteger(productId) && productId > 0 ? productId : null,
-      productName,
-      skuCode: typeof value.skuCode === 'string' ? value.skuCode.trim() : '',
-      name: typeof value.name === 'string' ? value.name.trim() : '',
-      specifications,
-      isEnabled: value.isEnabled !== false,
-    } satisfies AgentSkuPendingActionData;
-  }
-
-  private sanitizeSpecifications(value: unknown) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    const result: Record<string, unknown> = {};
-    Object.entries(value as Record<string, unknown>)
-      .slice(0, 50)
-      .forEach(([key, item]) => {
-        const normalizedKey = key.trim().slice(0, 40);
-        if (
-          !normalizedKey ||
-          ['__proto__', 'prototype', 'constructor'].includes(normalizedKey)
-        )
-          return;
-        if (
-          ['string', 'number', 'boolean'].includes(typeof item) ||
-          item === null
-        ) {
-          result[normalizedKey] = item;
-          return;
-        }
-        const serialized = JSON.stringify(item);
-        if (serialized && serialized.length <= 2000) {
-          result[normalizedKey] = JSON.parse(serialized) as unknown;
-        }
-      });
-    return result;
+    return sanitizeSkuPendingActionData(value, productName);
   }
 }
