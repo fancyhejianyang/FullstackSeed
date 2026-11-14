@@ -20,6 +20,7 @@ import type { WorkbenchSettings } from './templateStore';
 import PreviewDialog from './PreviewDialog.vue';
 import {
   deleteCollectedSourcingProduct,
+  deleteCollectedSourcingProducts,
   deleteMiaoshouFullItems,
   deleteMiaoshouPublicItems,
 } from '@/api/sourcing';
@@ -59,6 +60,7 @@ const pageSize = ref(50);
 const total = ref(0);
 const keyword = ref('');
 const checked = ref<string[]>([]);
+const deleting = ref(false);
 const filterPhase = ref<'all' | 'untouched' | 'missing' | 'ready' | 'written' | 'failed'>('all');
 const filterImage = ref<'all' | 'has' | 'none'>('all');
 
@@ -219,6 +221,75 @@ function assertMiaoshouDeleted(response: { code?: string; message?: string; data
   const payload = (response.data ?? {}) as { failNum?: number; errorMsg?: string };
   if (payload.failNum) {
     throw new Error(`删除失败 ${payload.failNum} 条：${payload.errorMsg || '商品不存在或已删除'}`);
+  }
+}
+
+/** 批量删除勾选商品：妙手单次上限 200 条，超过自动分批；按条失败结果聚合反馈 */
+async function removeChecked() {
+  const targets = checkedRows.value;
+  if (!targets.length) { ElMessage.warning('先勾选要删除的商品'); return; }
+  const busy = targets.filter((item) => item.phase === 'running' || item.phase === 'queued');
+  if (busy.length) { ElMessage.warning(`有 ${busy.length} 个商品正在处理中，请等它们完成或先取消，再删除`); return; }
+
+  try {
+    await ElMessageBox.confirm(`确定删除勾选的 ${targets.length} 个商品的采集资料吗？删除后不可恢复。`, '批量删除', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    });
+  } catch { return; }
+
+  deleting.value = true;
+  let removed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+  try {
+    if (source.value === 'ali1688') {
+      const recordIds = targets
+        .map((item) => Number(item.row.raw?.id))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      for (let i = 0; i < recordIds.length; i += 500) {
+        const response = await deleteCollectedSourcingProducts(recordIds.slice(i, i + 500));
+        removed += Number((response as { data?: { removed?: number } })?.data?.removed ?? 0);
+      }
+    } else {
+      const ids = targets.map((item) => Number(
+        source.value === 'fullBox'
+          ? (item.row.raw?.collectBoxDetailId ?? item.row.raw?.detailId ?? item.row.id)
+          : (item.row.raw?.commonCollectBoxDetailId ?? item.row.raw?.detailId ?? item.row.id),
+      )).filter((id) => Number.isInteger(id) && id > 0);
+      const call = source.value === 'fullBox' ? deleteMiaoshouFullItems : deleteMiaoshouPublicItems;
+      for (let i = 0; i < ids.length; i += 200) {
+        const batch = ids.slice(i, i + 200);
+        const response = await retryOnRateLimit(() => call(batch));
+        if (response?.code !== 'success') { failed += batch.length; failures.push(response?.message || '妙手返回删除失败'); continue; }
+        const payload = (response.data ?? {}) as { successNum?: number; failNum?: number; errorMap?: Record<string, string>; errorMsg?: string };
+        const okCount = payload.failNum ? (payload.successNum ?? batch.length - payload.failNum) : batch.length;
+        removed += okCount;
+        failed += payload.failNum ?? 0;
+        if (payload.failNum && payload.errorMap) failures.push(...Object.entries(payload.errorMap).map(([id, reason]) => `${id}: ${reason}`));
+      }
+    }
+    if (removed) {
+      const removedKeys = new Set(
+        removed === targets.length ? targets.map((item) => item.key) : [],
+      );
+      if (removedKeys.size) rows.value = rows.value.filter((existing) => !removedKeys.has(existing.key));
+      total.value = Math.max(0, total.value - removed);
+    }
+    if (failed) {
+      ElMessage.warning({
+        message: `删除完成：成功 ${removed} 个，失败 ${failed} 个${failures.length ? `（${failures.slice(0, 3).join('；')}${failures.length > 3 ? ' …' : ''}）` : ''}`,
+        duration: 8000,
+      });
+    } else {
+      ElMessage.success(`已删除 ${removed} 个商品`);
+    }
+    if (removed) await loadItems();
+  } catch (error) {
+    toastError(error, '批量删除失败，请重试');
+  } finally {
+    deleting.value = false;
   }
 }
 
@@ -586,6 +657,9 @@ defineExpose({ loadItems });
         </el-button>
         <el-button size="small" type="success" :disabled="!checkedReady.length" :loading="writing" @click="writeChecked()">
           批量写入未发布 {{ checkedReady.length || '' }}
+        </el-button>
+        <el-button size="small" type="danger" plain :disabled="!checked.length" :loading="deleting" @click="removeChecked">
+          批量删除 {{ checked.length || '' }}
         </el-button>
       </div>
     </header>

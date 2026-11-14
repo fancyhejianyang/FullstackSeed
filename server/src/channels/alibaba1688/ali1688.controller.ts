@@ -1,4 +1,13 @@
-import { Body, Controller, Delete, Get, Headers, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+
+/** 批量删除的 ID 列表校验 */
+function requirePositiveIntIds(value: unknown, max: number): number[] {
+  if (!Array.isArray(value) || !value.length) throw new BadRequestException('请提供要删除的 ID 列表');
+  if (value.length > max) throw new BadRequestException(`单次最多删除 ${max} 条`);
+  const ids = value.map((item) => Number(item));
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) throw new BadRequestException('ID 列表必须为正整数');
+  return ids;
+}
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { Ali1688SearchService } from './ali1688-search.service';
@@ -95,6 +104,13 @@ export class Ali1688Controller {
   @RequirePermissions('Sourcing.update')
   removeCollectedProduct(@Param('id', ParseIntPipe) id: number) {
     return this.collection.removeProduct(id);
+  }
+
+  @Post('collections/products/batch-delete')
+  @RequirePermissions('Sourcing.update')
+  removeCollectedProducts(@Body() body: { ids?: unknown }) {
+    const ids = requirePositiveIntIds(body?.ids, 500);
+    return this.collection.removeProducts(ids);
   }
 
   @Get('collections/rules')

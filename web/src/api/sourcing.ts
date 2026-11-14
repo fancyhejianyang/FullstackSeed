@@ -300,6 +300,11 @@ export function saveSourcingProducts(items: SourcingProduct[]) {
   return request.post<unknown, { saved: number }>('/channels/1688/collections/products', { items });
 }
 
+/** 批量删除 1688 采集记录（本地表，最多 500 条/次） */
+export function deleteCollectedSourcingProducts(ids: number[]) {
+  return request.post<unknown, { data?: { removed?: number }; removed?: number }>('/channels/1688/collections/products/batch-delete', { ids });
+}
+
 export function deleteCollectedSourcingProduct(id: number) {
   return request.delete<unknown, { removed: number }>(`/channels/1688/collections/products/${id}`);
 }

@@ -230,6 +230,12 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
     return { removed: result.affected };
   }
 
+  /** 批量删除采集记录（本地表物理删除，重新采集可再生） */
+  async removeProducts(ids: number[]) {
+    const result = await this.products.delete(ids);
+    return { removed: result.affected ?? 0 };
+  }
+
   async listRules() { return this.rules.find({ order: { id: 'DESC' } }); }
   async listRuns(page = 1, pageSize = 20) {
     const [list, total] = await this.runs.findAndCount({ order: { createdAt: 'DESC' }, skip: (page - 1) * pageSize, take: pageSize });
