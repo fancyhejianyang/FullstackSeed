@@ -29,6 +29,7 @@ import { TemuSkuNormalizer } from './miaoshou/temu/temu-sku-normalizer';
 import { MiaoshouOriginService } from './miaoshou/temu/miaoshou-origin.service';
 import { MiaoshouPublishService } from './miaoshou/temu/miaoshou-publish.service';
 import { MiaoshouCategoryService } from './miaoshou/temu/miaoshou-category.service';
+import { MiaoshouItemNormalizer } from './miaoshou/temu/miaoshou-item-normalizer';
 import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normalizer';
 
 /**
@@ -60,6 +61,7 @@ import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normal
     MiaoshouOriginService,
     MiaoshouPublishService,
     MiaoshouCategoryService,
+    MiaoshouItemNormalizer,
     MiaoshouSourceNormalizer,
   ],
   exports: [
