@@ -23,6 +23,7 @@ import {
   deleteCollectedSourcingProducts,
   deleteMiaoshouFullItems,
   deleteMiaoshouPublicItems,
+  importSourcingExcel,
 } from '@/api/sourcing';
 import {
   PHASE_TEXT,
@@ -296,6 +297,30 @@ async function removeChecked() {
 function switchSource() {
   pageNo.value = 1;
   void loadItems();
+}
+
+const importing = ref(false);
+
+/** Excel 批量导入 1688 采集库：列名不固定（后端按别名识别表头） */
+async function importExcel(file: File) {
+  importing.value = true;
+  try {
+    const result = await importSourcingExcel(file);
+    ElMessage.success(`导入完成：写入 ${result.saved} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`);
+    if (result.errors?.length) {
+      void ElMessageBox.alert(
+        result.errors.map((item) => `第 ${item.row} 行：${item.reason}`).join('<br/>'),
+        '部分行没有导入',
+        { dangerouslyUseHTMLString: true, confirmButtonText: '知道了' },
+      );
+    }
+    pageNo.value = 1;
+    await loadItems();
+  } catch (error) {
+    toastError(error, 'Excel 导入失败');
+  } finally {
+    importing.value = false;
+  }
 }
 
 /** 妙手行按需拉详情；1688 行的货源资料采集时就存下来了，直接用。 */
@@ -646,6 +671,14 @@ defineExpose({ loadItems });
           </div>
         </el-popover>
         <el-button size="small" :loading="loading" @click="loadItems">{{ source === 'ali1688' ? '刷新采集库' : '检查新采集' }}</el-button>
+        <el-upload
+          v-if="source === 'ali1688'"
+          :show-file-list="false"
+          accept=".xlsx"
+          :http-request="(options: any) => importExcel(options.file as File)"
+        >
+          <el-button size="small" :loading="importing">Excel 导入</el-button>
+        </el-upload>
       </div>
       <div class="tool-right">
         <el-button size="small" @click="emit('settings')">上架与自动化设置</el-button>

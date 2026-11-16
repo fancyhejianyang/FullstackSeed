@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Param, ParseIntPipe, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 
 /** 批量删除的 ID 列表校验 */
 function requirePositiveIntIds(value: unknown, max: number): number[] {
@@ -104,6 +105,19 @@ export class Ali1688Controller {
   @RequirePermissions('Sourcing.update')
   removeCollectedProduct(@Param('id', ParseIntPipe) id: number) {
     return this.collection.removeProduct(id);
+  }
+
+  /** Excel 批量导入采集库：列名不固定，按别名识别表头；入库与插件同一条去重路径 */
+  @Post('collections/import-excel')
+  @RequirePermissions('Sourcing.create')
+  @ApiOperation({ summary: 'Excel 批量导入 1688 采集库（支持采购助手导出的商品表）' })
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))
+  importExcel(@UploadedFile() file?: { buffer?: Buffer; originalname?: string }) {
+    if (!file?.buffer?.length) throw new BadRequestException('请上传 Excel 文件');
+    if (!/\.xlsx$/i.test(file.originalname ?? '')) {
+      throw new BadRequestException('只支持 .xlsx 文件；.xls 请先用 Excel 另存为 .xlsx');
+    }
+    return this.collection.importFromExcel(file.buffer);
   }
 
   @Post('collections/products/batch-delete')

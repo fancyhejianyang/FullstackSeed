@@ -313,6 +313,20 @@ export function listCollectedSourcingProducts(params: { page?: number; pageSize?
   return request.get<unknown, { list: Array<{ id: number; offerId: string; title: string; imageUrl: string | null; detailUrl: string; productData: SourcingProduct; collectedAt: string; source: string; client?: string | null }>; total: number; page: number; pageSize: number }>('/channels/1688/collections/products', { params });
 }
 
+export interface SourcingExcelImportResult {
+  saved: number;
+  total: number;
+  skipped: number;
+  errors: Array<{ row: number; reason: string }>;
+}
+
+/** Excel 批量导入采集库：列名不固定（按别名识别），入库与浏览器插件同一条去重路径 */
+export function importSourcingExcel(file: File) {
+  const body = new FormData();
+  body.append('file', file);
+  return request.post<unknown, SourcingExcelImportResult>('/channels/1688/collections/import-excel', body, { timeout: 180000 });
+}
+
 export interface Ali1688BrowserTokenInfo { id: number; name: string; tokenPrefix: string; isActive: boolean; expiresAt: string; lastUsedAt: string | null; lastClient: string | null; createdAt: string }
 export function listAli1688BrowserTokens() {
   return request.get<unknown, Ali1688BrowserTokenInfo[]>('/channels/1688/browser-tokens');

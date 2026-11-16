@@ -1,4 +1,5 @@
 import { Injectable, OnModuleDestroy, OnModuleInit,
+  BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +10,7 @@ import { Ali1688CollectionRun } from './entities/ali1688-collection-run.entity';
 import { Ali1688SearchService } from './ali1688-search.service';
 import type { SourcingProductSummary } from './ali1688-search.service';
 import { runScheduledTick } from '../../common/runtime/distributed-lease';
+import { parseCollectedProductExcel } from './ali1688-excel-import';
 
 /** 采集端身份：同一套后端会被 Edge、Chrome 等多个浏览器同时回传。 */
 export interface CollectorClientMeta {
@@ -85,6 +87,7 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
   async collectFromBrowser(
     items: Array<{ offerId: string; title: string; detailUrl: string; imageUrl?: string; price?: number; currency?: string; sourceSnapshot?: Record<string, unknown> }>,
     client?: CollectorClientMeta,
+    runSource: 'browser_extension' | 'excel_import' = 'browser_extension',
   ) {
     const clientMeta = client
       ? { ...client, receivedAt: new Date().toISOString() }
@@ -116,14 +119,38 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
 
     let saved = 0;
     for (const item of normalized) {
-      await this.saveBrowserCapture(item);
+      await this.saveBrowserCapture(item, runSource === 'excel_import' ? 'excel_import' : 'browser_extension');
       saved++;
     }
-    await this.runs.save(this.runs.create({ ruleId: null, source: 'browser_extension', status: 'success', foundCount: items.length, savedCount: saved, errorMessage: null }));
+    await this.runs.save(this.runs.create({ ruleId: null, source: runSource, status: 'success', foundCount: items.length, savedCount: saved, errorMessage: null }));
     return { saved };
   }
 
-  private async saveBrowserCapture(incoming: BrowserCaptureRow) {
+  /**
+   * Excel 批量导入：列名不固定，解析见 ali1688-excel-import.ts。
+   * 入库复用 collectFromBrowser，去重与浏览器插件完全一致（按 offerId upsert）。
+   */
+  async importFromExcel(buffer: Buffer) {
+    const parsed = await parseCollectedProductExcel(buffer);
+    if (!parsed.rows.length) {
+      const reason = parsed.skipped[0]?.reason ?? '没有可导入的商品行';
+      throw new BadRequestException(`Excel 里没有可导入的商品：${reason}`);
+    }
+    const { saved } = await this.collectFromBrowser(
+      parsed.rows,
+      { browser: 'Excel', deviceName: 'Excel 导入', clientId: 'excel-import' },
+      'excel_import',
+    );
+    return {
+      saved,
+      total: parsed.rows.length + parsed.skipped.length,
+      skipped: parsed.skipped.length,
+      // 前端只展示前 20 条原因，避免几千行时弹窗撑爆
+      errors: parsed.skipped.slice(0, 20),
+    };
+  }
+
+  private async saveBrowserCapture(incoming: BrowserCaptureRow, source: 'browser_extension' | 'excel_import' = 'browser_extension') {
     const offerId = String(incoming.offerId);
     const existing = await this.products.findOne({ where: { offerId } });
     const payload = existing
@@ -133,7 +160,7 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
       ...(existing ?? {}), offerId,
       title: String(payload.title ?? ''), imageUrl: payload.imageUrl, detailUrl: payload.detailUrl,
       productData: payload as unknown as Record<string, unknown>,
-      source: 'browser_extension', collectedAt: new Date(),
+      source, collectedAt: new Date(),
     });
     await this.saveWithRetry(entity, { offerId, incoming });
   }

@@ -14,6 +14,7 @@ import {
   saveSourcingProducts,
   deleteCollectedSourcingProduct,
   listCollectedSourcingProducts,
+  importSourcingExcel,
   listTemuShops,
   createTemuListingDraft,
   listSourcingCollectionRules,
@@ -126,6 +127,40 @@ async function removeCollectedRecord(row: { id: number; title: string }) {
 async function openCollectionRecords() {
   recordsVisible.value = true;
   await loadCollectionRecords(1);
+}
+
+const importing = ref(false);
+
+const SOURCE_LABELS: Record<string, string> = {
+  browser_extension: '浏览器插件',
+  excel_import: 'Excel 导入',
+  manual: '手动采集',
+  scheduled: '定时采集',
+};
+function sourceLabel(source: string) {
+  return SOURCE_LABELS[source] ?? source ?? '—';
+}
+
+/** Excel 批量导入：列名不固定（后端按别名识别表头），入库与插件同一条去重路径 */
+async function importExcel(file: File) {
+  importing.value = true;
+  try {
+    const result = await importSourcingExcel(file);
+    ElMessage.success(`导入完成：写入 ${result.saved} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`);
+    if (result.errors?.length) {
+      void ElMessageBox.alert(
+        result.errors.map((item) => `第 ${item.row} 行：${item.reason}`).join('<br/>'),
+        '部分行没有导入',
+        { dangerouslyUseHTMLString: true, confirmButtonText: '知道了' },
+      );
+    }
+    await loadCollectionRecords(1);
+  } catch (error) {
+    const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
+    ElMessage.error(message || 'Excel 导入失败');
+  } finally {
+    importing.value = false;
+  }
 }
 
 async function openTemuShopPicker(sourceProductId: number) {
@@ -566,6 +601,16 @@ onMounted(async () => {
 
     <ImageSearchDialog v-model:visible="imageVisible" @submit="handleImageSubmit" />
     <el-dialog v-model="recordsVisible" title="1688 采集记录" width="980px" destroy-on-close>
+      <div class="records-toolbar">
+        <span class="records-hint">支持导入 1688 采购助手导出的商品表：表头需含「商品标题」，以及「商品链接」或「商品 ID」；按商品 ID 去重更新</span>
+        <el-upload
+          :show-file-list="false"
+          accept=".xlsx"
+          :http-request="(options: any) => importExcel(options.file as File)"
+        >
+          <el-button size="small" :loading="importing">Excel 导入</el-button>
+        </el-upload>
+      </div>
       <el-table :data="collectedProducts" v-loading="recordsLoading" row-key="id" size="small">
         <el-table-column label="商品" min-width="300">
           <template #default="scope">
@@ -580,7 +625,9 @@ onMounted(async () => {
           <template #default="scope">{{ formatMoney(scope.row.productData?.price?.price) }}</template>
         </el-table-column>
         <el-table-column prop="productData.minOrderQuantity" label="起订量" width="90" />
-        <el-table-column prop="source" label="采集方式" width="100" />
+        <el-table-column label="采集方式" width="100">
+          <template #default="scope">{{ sourceLabel(scope.row.source) }}</template>
+        </el-table-column>
         <el-table-column prop="collectedAt" label="采集时间" min-width="170" />
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="scope">
@@ -750,6 +797,9 @@ onMounted(async () => {
 .collected-product :deep(.el-image) { width: 48px; height: 48px; flex: 0 0 48px; border-radius: 4px; background: #f5f7fa; }
 .collected-product__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 18px; }
 .records-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; color: var(--color-text-secondary); font-size: 12px; }
+
+.records-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.records-hint { font-size: 12px; color: var(--color-text-secondary); line-height: 1.5; }
 
 .product-card {
   border: 1px solid var(--color-border-light);
