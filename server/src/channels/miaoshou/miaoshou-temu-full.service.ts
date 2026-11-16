@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { AiMaterialsService } from '../../ai-materials/ai-materials.service';
 import { AiFeatureConfigsService } from '../../ai-feature-configs/ai-feature-configs.service';
 import { KnowledgeAiProvidersService } from '../../knowledge-ai-providers/knowledge-ai-providers.service';
+import { MiaoshouAiPrecheckService } from './miaoshou-ai-precheck.service';
 import { MiaoshouClientService } from './miaoshou-client.service';
 import { MIAOSHOU_FULL } from './miaoshou-endpoints';
 import { TemuSkuNormalizer } from './temu/temu-sku-normalizer';
@@ -28,6 +29,7 @@ export class MiaoshouTemuFullService {
     private readonly client: MiaoshouClientService,
     private readonly aiConfigs: AiFeatureConfigsService,
     private readonly aiProviders: KnowledgeAiProvidersService,
+    private readonly aiPrecheck: MiaoshouAiPrecheckService,
     private readonly aiMaterials: AiMaterialsService,
     private readonly ali1688: Ali1688SearchService,
     private readonly skus: TemuSkuNormalizer,
@@ -184,12 +186,14 @@ export class MiaoshouTemuFullService {
     if (!Number.isInteger(payload.aiConfigId) || !payload.sourceData || typeof payload.sourceData !== 'object') {
       throw new BadRequestException('请提供 AI 配置和商品采集资料');
     }
+    const config = await this.aiConfigs.findUsableContentCreationConfig(payload.aiConfigId);
+    // 模型不可用时立刻失败：单条转换要几十秒，批量跑一半才发现账号欠费代价太大
+    await this.aiPrecheck.assertUsable(config);
     // 1688 采集数据的字段口径和采集箱不同，先归一化再往下走；
     // 摘要类采集还缺属性表/详情，这里顺带补采一次，模型才有尺寸材质的依据
     const sourceData = payload.sourceType === 'ali1688'
       ? this.sources.normalizeSourcingSource(await this.sources.enrichAli1688Source(payload.sourceData))
       : payload.sourceData;
-    const config = await this.aiConfigs.findUsableContentCreationConfig(payload.aiConfigId);
     const imageUrls = (payload.imageUrls ?? []).filter((url) => /^https:\/\//i.test(url));
     const imageFacts = await this.readImageFacts(config, imageUrls);
     const sourceText = this.sources.collectSourceText(sourceData);

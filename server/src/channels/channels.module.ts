@@ -21,6 +21,7 @@ import { AiFeatureConfigsModule } from '../ai-feature-configs/ai-feature-configs
 import { KnowledgeAiProvidersModule } from '../knowledge-ai-providers/knowledge-ai-providers.module';
 import { AiMaterialsModule } from '../ai-materials/ai-materials.module';
 import { MiaoshouClientService } from './miaoshou/miaoshou-client.service';
+import { MiaoshouAiPrecheckService } from './miaoshou/miaoshou-ai-precheck.service';
 import { MiaoshouController } from './miaoshou/miaoshou.controller';
 import { MiaoshouTemuFullService } from './miaoshou/miaoshou-temu-full.service';
 import { MiaoshouTemuTemplate } from './miaoshou/entities/miaoshou-temu-template.entity';
@@ -55,6 +56,7 @@ import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normal
     ShopsService,
     TemuListingDraftService,
     MiaoshouClientService,
+    MiaoshouAiPrecheckService,
     MiaoshouTemuFullService,
     MiaoshouTemuTemplateService,
     TemuSkuNormalizer,
