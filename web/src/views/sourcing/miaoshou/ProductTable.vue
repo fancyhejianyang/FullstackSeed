@@ -146,6 +146,24 @@ const stats = computed(() => {
 });
 const checkedRows = computed(() => decoratedRows.value.filter((item) => checked.value.includes(item.key)));
 const checkedReady = computed(() => checkedRows.value.filter((item) => item.phase === 'ready'));
+
+/**
+ * 按钮为什么点不了：把「勾选 → AI 转换成功 → 无缺项」这条链路直接说清楚。
+ * 只把按钮置灰不给原因，用户只能猜；这里按当前勾选行的真实状态给一句具体提示。
+ */
+const writeHint = computed(() => {
+  if (writing.value) return '正在写入，请稍候';
+  if (!checked.value.length) return '先勾选商品再批量写入；刷新列表或切换数据源会清空勾选';
+  if (checkedReady.value.length) return '';
+  const phases = checkedRows.value.map((item) => item.phase);
+  if (phases.every((phase) => phase === 'failed')) {
+    return '勾选的商品 AI 转换失败，先看失败原因再重新生成（模型账号欠费或余额不足会直接失败）';
+  }
+  if (phases.includes('missing')) return '勾选的商品还有缺项，先补齐缺项再写入';
+  if (phases.includes('idle')) return '勾选的商品还没做 AI 转换，先点「批量 AI 处理」；转换结果只在当前页面有效，刷新后需重新生成';
+  if (phases.every((phase) => phase === 'written')) return '勾选的商品都已写入过妙手';
+  return '勾选的商品还没有可写入的转换结果';
+});
 const busyCount = computed(() => runningSet.value.size + queue.value.length);
 const willWrite = computed(() => writing.value);
 const imageGap = computed(() => checkedRows.value.reduce((sum, item) => sum + Math.max(0, targetImageCount.value - item.images), 0));
@@ -688,9 +706,13 @@ defineExpose({ loadItems });
         <el-button size="small" :disabled="!checked.length" :loading="compensating" @click="compensateImages">
           批量补图 {{ imageGap || '' }} 张
         </el-button>
-        <el-button size="small" type="success" :disabled="!checkedReady.length" :loading="writing" @click="writeChecked()">
-          批量写入未发布 {{ checkedReady.length || '' }}
-        </el-button>
+        <el-tooltip :content="writeHint" placement="top" :disabled="!writeHint">
+          <span class="hint-wrap">
+            <el-button size="small" type="success" :disabled="!checkedReady.length" :loading="writing" @click="writeChecked()">
+              批量写入未发布 {{ checkedReady.length || '' }}
+            </el-button>
+          </span>
+        </el-tooltip>
         <el-button size="small" type="danger" plain :disabled="!checked.length" :loading="deleting" @click="removeChecked">
           批量删除 {{ checked.length || '' }}
         </el-button>
@@ -875,6 +897,7 @@ defineExpose({ loadItems });
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
 .pt-toolbar{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .tool-left,.tool-right{display:flex;align-items:center;gap:8px}
+.hint-wrap{display:inline-flex}
 .search{width:200px}
 .source{width:186px}
 .filter-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--el-color-primary);margin-left:5px;vertical-align:middle}
