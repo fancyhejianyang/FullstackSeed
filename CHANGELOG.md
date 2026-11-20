@@ -1,5 +1,12 @@
 # CHANGELOG
 
+### 2026-11-20 修复批量生图 MySQL 1213 死锁：create 改两段短事务
+
+- 问题：批量图生图时 `/temu-full/ai/process-image-url` 返回 500 `Deadlock found when trying to get lock`。根因是 `AiMaterialsService.create` 把慢速文件存储（`stageAndStore` 写磁盘/OSS）与多表悲观锁包在同一个事务里，持锁时间长，并发请求交叉持锁触发死锁。
+- 修复：create 拆为两段短事务——第一段只落素材行拿 id；事务外做文件存储；第二段短事务只做引用替换与字段回写。两段失败均 `softDelete` 清理孤立素材，行为与原实现一致。对齐 update 已有模式。
+- 测试：`ai-materials.service.spec.ts` 新增 2 例（成功两段事务+引用回写、文件存储失败软删清理），现 7/7 通过。
+- 验证：`npx tsc -p tsconfig.json` 编译更新 dist（归档 spec 既有报错不影响 emit）；重启后端服务并确认 docs 200、路由注册正常。
+
 ### 2026-11-20 采集事实注入生图 prompt（材料/尺寸/颜色风格型号/功能）
 
 把 1688 采集到的真实商品事实接进生图：此前生图只送「采集图片 + 模板话术」，采集到的材料、尺寸、颜色/风格/型号、功能介绍都没进 prompt，模型只能照图猜。本次新增采集事实提取纯函数，前置进生图 prompt；风格仍由后端 skill 总纲自动注入，两端分工（前端管"画什么产品"，后端管"什么风格"）。
