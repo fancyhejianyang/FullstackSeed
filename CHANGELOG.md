@@ -1,5 +1,22 @@
 # CHANGELOG
 
+### 2026-11-20 暖调电商海报接入 AI 素材页风格预设 + Temu 生图模板
+
+把「暖调电商海报」从文档型 skill 升级为项目可用功能，覆盖前后端两条链路。
+
+1）AI 素材页风格预设（新增内置风格，走现有生图链路）
+- 后端 `ai-material.constants.ts`：在 `AI_MATERIAL_STYLES` 新增 `warmEcomPoster`（label「暖调电商海报」），prompt 为完整风格骨架（竖版4:5、产品 hero、暖色家居虚化背景、柔和窗光、奶油低饱和、深棕标题+胶囊标签、英文文字）。未升级 `AI_MATERIAL_STYLE_VERSION`：仅新增选项、不改现有风格口径，避免触发已有素材重生成判定。
+- 后端 spec 增加该风格的 prompt 拼装断言。
+- 前端 `api/aiMaterial.ts` 的 `AiMaterialStyleKey` 补 `warmEcomPoster`；`views/ai-material` 的 Edit/Index/View 三页补选项与标签映射。
+
+2）Temu 生图模板（新增独立模板，不改现有白底图口径）
+- `miaoshou-temu-builtin-templates.ts`：在 `BUILTIN_IMAGE_TEMPLATES` 末尾新增 `img-warm-poster-ecom`（竖版4:5、暖调海报风格、英文文字、6 张轮播），与「白底图生图」模板并存、互不影响；运行时由 service 展开符合并。
+- 新增 `server/scripts/add-warm-poster-template.cjs`：因内置模板仅在空表自动种入、升级脚本只 UPDATE 已存在 id，故提供幂等脚本把新模板 INSERT 进已有库（ON DUPLICATE KEY UPDATE，带备份）。**需先 `npm run build` 再手动执行**，不在代码提交时自动操作数据库。
+
+字段对齐：`styleKey` 值 `warmEcomPoster` 前后端一字不差；无新增接口契约、无实体/数据库结构改动。
+
+验证：后端 `ai-material.constants.spec.ts` 4/4 通过（含新增用例）；前端 `vue-tsc --noEmit` 0 报错。后端全量 `tsc --noEmit` 的报错均为仓库既有 spec/归档迁移文件问题，与本次改动无关（本次 4 个改动文件无一条报错）。本次为功能新增，未自动 build / 未启动服务 / 未执行数据库脚本。
+
 ### 2026-11-20 新增项目级 Skill：warm-ecom-poster（暖调电商海报风格）
 
 把「暖调居家电商产品海报」视觉规范沉淀为项目级 Skill，供本项目内 AI 直接调用以反推/生成统一风格的商品海报提示词，**零侵入业务代码**。
