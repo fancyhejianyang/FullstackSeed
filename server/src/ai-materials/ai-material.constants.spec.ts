@@ -74,14 +74,22 @@ describe('buildMaterialPrompt', () => {
     });
     expect(jewelry).toContain('画面风格：竖版4:5雅致奶油轻奢电商海报');
     expect(jewelry).toContain('衬线体单色大标题');
+
+    // 咖啡器具 → 暖棕咖啡手作
+    const coffee = buildMaterialPrompt({
+      prompt: '手摇咖啡磨豆机，实木机身陶瓷磨芯',
+      styleKey: 'warmEcomPoster',
+    });
+    expect(coffee).toContain('画面风格：竖版4:5暖棕咖啡手作电商海报');
+    expect(coffee).toContain('cm + 英寸双单位');
   });
 
-  it('pickEcomPosterStyle 正确路由四类主体', () => {
+  it('pickEcomPosterStyle 对五类主体做粗粒度路由', () => {
     expect(pickEcomPosterStyle('藤编收纳筐')).toBe('woodTerracotta');
     expect(pickEcomPosterStyle('智能扫地机器人')).toBe('blueBright');
     expect(pickEcomPosterStyle('陶瓷碗')).toBe('amberCream');
     expect(pickEcomPosterStyle('三层旋转首饰盒')).toBe('elegantCream');
-    expect(pickEcomPosterStyle('木质首饰盒')).toBe('elegantCream');
+    expect(pickEcomPosterStyle('手摇咖啡磨豆机')).toBe('coffeeCraft');
     expect(pickEcomPosterStyle('未知品类')).toBe('amberCream');
   });
 

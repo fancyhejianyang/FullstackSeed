@@ -1,5 +1,18 @@
 # CHANGELOG
 
+### 2026-11-20 新增第五套风格 coffee-craft + 尺寸图 cm/英寸双单位规则
+
+依据用户提供的 9 张实木手摇咖啡磨豆机海报，登记为第五套风格 `coffee-craft`（不覆盖已有风格）；并按用户要求把「尺寸图标注一律 cm + 英寸双单位」升级为全局强制规则。用户进一步明确风格归类交给 AI 语义判断、只求大概一类，不做逐词精准命中。
+
+- coffee-craft 风格特征：深咖啡棕或奶白单色超大无衬线标题（无双色分行）、深棕实心圆+米白线图标、米白圆角信息卡、实木+抛光不锈钢+陶瓷磨芯产品、木桌/咖啡豆/麻布/陶瓷杯的深棕暖调场景、暖金光斑与金属木纹反光。适合咖啡磨豆机、咖啡器具、手作木质小家电、厨房小工具。
+- skill 文档：`styles/coffee-craft.md` 新建；`style-catalog.md`、`SKILL.md`、`prompt-templates.md` 补第五套速查列/路由/锚点/示例；路由原则改为「AI 语义粗粒度归类，只求大概这一类，不逐词精准命中」，去掉跨类边界的过度枚举。
+- 尺寸图双单位（全局强制，适用所有风格）：标注一律 `数值 cm / 数值 in`（1 in = 2.54 cm，英寸保留 1 位小数、整数省略，如 `18.5 cm / 7.3 in`）。此规则写入 SKILL.md 关键规则、style-catalog 全局规则、prompt-templates 尺寸图骨架与元提示词；AI 只出无字净底图，数值由服务端 `miaoshou-size-label.service.ts` 按真实 SKU 数据叠加（该项目接口原本已实现 cm/in 双单位，无需改动代码）。用户级与项目级 skill diff 校验一致。
+- 后端 `ai-material.constants.ts`：`ECOM_POSTER_STYLE_BLOCKS` 新增 `coffeeCraft`；`pickEcomPosterStyle` 简化为每类几个核心词的粗粒度兜底（精确判断交给 AI 侧），coffee 类置于 wood/blue 之前，blue 类移除易冲突的长串枚举。
+- spec 扩展为五类粗粒度路由 + 新风格断言。
+- 兼容保持：skill 名、接入 key、模板 id、尺寸图标注口径均不变。
+
+验证：`ai-material.constants.spec.ts` 9/9 通过、`miaoshou-size-label.spec.ts` 3/3 通过（均验证 cm/in 双单位）；本次改动文件 TS 检查无报错。
+
 ### 2026-11-20 新增第四套海报风格 elegant-cream（雅致奶油轻奢）
 
 依据用户提供的 9 张三层旋转首饰收纳盒海报，登记为新风格 `elegant-cream`（而非覆盖已有风格），并按用户澄清将画面文案语言统一为英文。

@@ -1,6 +1,7 @@
 /**
- * 电商海报三套风格块（对应 warm-ecom-poster skill 的 references/styles/）。
+ * 电商海报五套风格块（对应 warm-ecom-poster skill 的 references/styles/）。
  * 由 pickEcomPosterStyle 按主体自动选择，避免多套风格互相覆盖。
+ * 尺寸图标注统一 cm + 英寸双单位，由服务端 size-label 接口按真实数据叠加，风格块只留白不出数字。
  */
 export const ECOM_POSTER_STYLE_BLOCKS = {
   amberCream:
@@ -11,40 +12,29 @@ export const ECOM_POSTER_STYLE_BLOCKS = {
     '竖版4:5暖木陶土居家电商海报：单一产品主体清晰居中或中下部、占据视觉焦点，背景为暖木家居场景（浅色木地板、亚麻或羊毛编织地毯、米色/橄榄绿布艺沙发、白色窗纱、绿植、向日葵、书本摆件），暖金色阳光光斑洒在木地板与地毯上，浅景深虚化；高调明亮通透但主体不过曝，柔和阴影，木纹/金属/玻璃真实反光；暖木暖色打底加赤陶橙强调色（terracotta / rust orange），圆润无锐角造型与米白大圆角卡片；画面上部为超大双色无衬线标题（第一行深棕近黑、第二行赤陶橙，无描边），其下为深棕副标题与深棕实心圆图标（米白线性）配深棕短句，或米白圆角信息卡配赤陶橙数值胶囊；温暖木质、北欧手作、干净可信赖的电商氛围。画面内所有文字用英文且拼写正确。',
   elegantCream:
     '竖版4:5雅致奶油轻奢电商海报：单一产品主体清晰居中或中下部、占据视觉焦点并带真实倒影，背景为大理石化妆台场景（白色大理石台面、香水瓶、白色花束、金边圆镜、化妆刷、珍珠首饰），高调暖白明亮、柔和光斑，主体不过曝，玻璃/金属/大理石有精致反光，浅景深虚化；奶油白打底加香槟金/棕褐点缀，圆润无锐角造型与米白圆角胶囊卡；画面上部为黑色/深炭黑衬线体单色大标题（serif，非双色、非无衬线），其下小号无衬线副标题，底部 2-3 个米白圆角胶囊或 2×3 信息卡（棕褐实心圆配米白线性图标 + 深棕文字）；精致轻奢、优雅女性化、干净高级的电商氛围。画面内所有文字用英文且拼写正确。',
+  coffeeCraft:
+    '竖版4:5暖棕咖啡手作电商海报：单一产品主体清晰居中或中下部、占据视觉焦点，背景为深棕暖调咖啡场景（原木桌、散落咖啡豆、粗麻布、陶瓷咖啡杯、玻璃罐、绿植），暖金色窗光光斑，主体不过曝，抛光不锈钢/实木木纹/陶瓷有真实反光，浅景深虚化；深咖啡棕暖调打底加不锈钢银/原木棕点缀，圆润无锐角造型与米白圆角信息卡；画面上部为深咖啡棕或奶白色单色超大无衬线标题（无双色分行），其下深棕副标题与深棕实心圆图标（米白线性）配深棕短句，或米白圆角信息卡；温暖浓郁、手作质感、咖啡仪式感的电商氛围。画面内所有文字用英文且拼写正确。尺寸图留白、不生成任何数字或单位，数值由程序按真实尺寸以 cm + 英寸双单位叠加。',
 } as const;
 
 export type EcomPosterStyleKey = keyof typeof ECOM_POSTER_STYLE_BLOCKS;
 
 /**
- * 按产品主体（品类 / 材质 / 功能）自动判断应采用哪套电商海报风格。
- * 规则与 warm-ecom-poster skill 的 style-catalog 路由表一致：
- * - 首饰盒/珠宝收纳/化妆品收纳/香水/美妆/女性配饰 → elegantCream
- * - 木/藤/家具/软装 → woodTerracotta
- * - 小家电/智能设备/需参数信息图 → blueBright
- * - 毛绒/陶瓷/厨具/母婴/宠物软品/通用 → amberCream（默认）
+ * 按产品主体粗粒度兜底判断电商海报风格；精确语义判断由 AI（skill）侧完成，
+ * 这里只需"大概这一类"，不追求逐词精准命中。
+ * 顺序：精致小件 > 咖啡器具 > 木质家具 > 小家电 > 默认暖调。
  */
 export function pickEcomPosterStyle(prompt: string): EcomPosterStyleKey {
   const text = String(prompt ?? '');
-  // 精致女性向小件优先于木质材质（如「木质首饰盒」应归 elegantCream）
-  if (
-    /首饰盒|首饰收纳|珠宝|饰品盒|化妆品收纳|化妆盒|香水|美妆|彩妆|梳妆|项链|戒指|耳环|手表盒|女性配饰|jewelry|jewellery|perfume|cosmetic|makeup|vanity/i.test(
-      text,
-    )
-  ) {
+  if (/首饰|珠宝|化妆品|香水|美妆|配饰|jewelry|perfume|cosmetic|makeup/i.test(text)) {
     return 'elegantCream';
   }
-  if (
-    /木桌|木柜|木椅|边几|茶几|餐桌|书桌|家具|实木|胡桃木|橡木|藤编|竹编|软装|花架|置物架|床架|side table|wooden|walnut|oak|rattan|furniture/i.test(
-      text,
-    )
-  ) {
+  if (/咖啡磨|磨豆机|咖啡器具|coffee grinder|coffee mill/i.test(text)) {
+    return 'coffeeCraft';
+  }
+  if (/家具|木|藤|软装|wooden|furniture/i.test(text)) {
     return 'woodTerracotta';
   }
-  if (
-    /饮水机|扫地|洗地|净化器|加湿器|除湿机|电器|智能|小家电|电池|容量|功率|吸力|过滤|传感器|水箱|音箱|咖啡机|fountain|vacuum|purifier|humidifier|appliance|smart|battery|sensor/i.test(
-      text,
-    )
-  ) {
+  if (/饮水机|扫地|净化|电器|智能|容量|功率|appliance|smart|fountain|vacuum/i.test(text)) {
     return 'blueBright';
   }
   return 'amberCream';
