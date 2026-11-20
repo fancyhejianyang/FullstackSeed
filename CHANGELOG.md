@@ -1,5 +1,18 @@
 # CHANGELOG
 
+### 2026-11-20 采集事实注入生图 prompt（材料/尺寸/颜色风格型号/功能）
+
+把 1688 采集到的真实商品事实接进生图：此前生图只送「采集图片 + 模板话术」，采集到的材料、尺寸、颜色/风格/型号、功能介绍都没进 prompt，模型只能照图猜。本次新增采集事实提取纯函数，前置进生图 prompt；风格仍由后端 skill 总纲自动注入，两端分工（前端管"画什么产品"，后端管"什么风格"）。
+
+- 新增 `web/src/views/sourcing/miaoshou/workbench/image-facts.ts`（纯函数、无副作用）：
+  - `extractVisualAttributes`：从 `attributes` 提取材料/面料/工艺、颜色/风格/图案、型号/款式/形状等视觉事实，兼容 `{name,value}` 与 `{attributeName,attributeValue}` 两种形态，排除包装/重量/价格/产地/电气等噪声，去重限量 8 条。
+  - `extractSizeFact`：从 `skuMap` 取第一组有效长宽高（cm），输出「尺寸约 L × W × H cm」。
+  - `extractFunctionIntro`：从标题/详情提炼简短功能介绍，去批发/包邮等营销噪声。
+  - `buildCollectedFactsPrompt`：拼成「【产品事实·须严格保留，不得改变】…」段，提示模型外观/颜色/结构/配件与参考图一致、不得重绘或增减。
+- 调用点（3 处）：`ProductWorkbench.vue` 工作台生图、`ProductTable.vue` 列表自动生图与批量补图。采集事实前置进 prompt；尺寸图走白底净底口径，不注入事实。
+- **提交边界**：`image-facts.ts` 为新增干净文件，纳入本次提交；两个 Vue 文件原本就有大量用户未提交改动，其调用行改动**保留在工作区、不纳入本次提交**，由用户自行决定何时提交。
+- 验证：纯函数逻辑用 node 脚本核对（材料注入/排除电池/兼容 attributeName/尺寸提取 4 项均 PASS）；前端 `vue-tsc --noEmit` 0 报错。
+
 ### 2026-11-20 新增第五套风格 coffee-craft + 尺寸图 cm/英寸双单位规则
 
 依据用户提供的 9 张实木手摇咖啡磨豆机海报，登记为第五套风格 `coffee-craft`（不覆盖已有风格）；并按用户要求把「尺寸图标注一律 cm + 英寸双单位」升级为全局强制规则。用户进一步明确风格归类交给 AI 语义判断、只求大概一类，不做逐词精准命中。
