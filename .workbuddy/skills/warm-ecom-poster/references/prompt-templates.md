@@ -2,13 +2,14 @@
 
 本文件提供与风格解耦的通用骨架。使用时：先按 SKILL.md 的「风格决策流程」确定风格，再把对应风格的锚点块填入 `[[STYLE_ANCHOR]]`，最后替换其余 `[[...]]` 占位项。
 
-三套风格的锚点原文见各自文件 `references/styles/<风格名>.md` 的「英文提示词锚点（风格块）」一节，也可直接用下表：
+四套风格的锚点原文见各自文件 `references/styles/<风格名>.md` 的「英文提示词锚点（风格块）」一节，也可直接用下表：
 
 | 风格名 | 一句话锚点（可直接嵌入） |
 |--------|--------------------------|
 | `amber-cream` | `oversized rounded-bold dark-brown headline with cream-white outline, cream pill labels with amber-gold circular line icons, single sharp product hero on a softly blurred warm cream/beige home scene, gentle natural window light, soft shadows, shallow depth of field, low-saturation warm cream palette, cozy homely trustworthy mood` |
 | `blue-bright` | `oversized two-tone headline (charcoal near-black + royal blue) in extra-bold sans-serif with no outline, light-blue circular icons with royal-blue line art, white rounded-corner info cards, single sharp product hero on a bright warm-white home scene with dappled sunlight patches, high-key exposure, realistic reflections on stainless steel and water, warm-white base with royal-blue accents, clean modern trustworthy mood` |
 | `wood-terracotta` | `oversized two-tone headline (espresso dark brown + terracotta rust orange) in extra-bold sans-serif with no outline, dark-brown solid circular icons with cream-white line art, cream rounded-corner info cards with terracotta-orange value pills, single sharp product hero on a warm wood home scene with golden dappled sunlight patches, realistic wood grain and metal reflections, warm beige/wood base with terracotta-orange accents, cozy Nordic homely mood` |
+| `elegant-cream` | `oversized single-color near-black serif headline (no two-tone, no sans-serif), taupe solid circular icons with cream-white line art, cream rounded-corner pill labels and info cards with dark-brown text, single sharp product hero in center-lower on a white marble vanity counter with perfume bottle, white flowers, gold-rim mirror and makeup brushes, bright soft natural window light with gentle light patches, high-key exposure without overexposing the product, realistic reflections on glass, metal and marble, creamy warm-white base with champagne-gold and taupe accents, elegant refined feminine mood` |
 
 ---
 
@@ -18,7 +19,7 @@
 ```
 Vertical 4:5, photorealistic e-commerce product poster. [[STYLE_ANCHOR]]. [[PRODUCT: detailed appearance, material, signature features, color]] as the single sharp hero, placed [[POSITION: center / center-lower]] on [[SCENE: specific home setting, floor, rug, furniture, plants, props]], with natural sunlit bands and soft light patches across the scene, background softly blurred. [[LAYOUT MODULE]]. In the upper area, an oversized two-tone headline in extra-bold sans-serif with no outline reading exactly "[[HEADLINE_LINE1]]" / "[[HEADLINE_LINE2]]", a smaller subtitle "[[SUBTITLE]]", and [[N]] circular icons with line art and short labels reading exactly [[LABELS: exact English text]]. All text in English only, no other language, correct spelling and legible letterforms. Natural window light with visible sun patches, gentle shadows, shallow depth of field, product not overexposed, realistic material texture and reflections. High resolution, sharp product. --ar 4:5 --style raw --v 6.1 --q 2
 ```
-> 注：`amber-cream` 的标题为单色深棕粗圆体+奶油白描边，此时把标题句替换为 `a rounded-bold dark-brown headline with cream-white outline reading exactly "[[HEADLINE]]"`。
+> 注：标题句按选定风格替换——`amber-cream` 用 `a rounded-bold dark-brown headline with cream-white outline reading exactly "[[HEADLINE]]"`；`elegant-cream` 用 `an oversized single-color near-black serif headline reading exactly "[[HEADLINE]]"`（无双色分行）。其余两套用骨架中的双色无衬线句。
 
 **路径 B · 底图无文字，后期叠加**（Midjourney 等文字渲染弱的工具，最可靠）：
 ```
@@ -55,7 +56,7 @@ Vertical 4:5, photorealistic e-commerce product poster. [[STYLE_ANCHOR]] but wit
 ```
 extra limbs, malformed hands or fingers, distorted or deformed product, inconsistent product shape/color/details across panels, gibberish text, unreadable text, wrong language, random letters, watermark, logo, brand name, dark or muddy background, dim lighting, harsh shadows, overexposed product, oversaturation, plastic-looking texture, cluttered background, low resolution, blurry product, duplicated parts, warped perspective, unnatural reflections, cold color cast
 ```
-> 语言类负面词：默认英文场景**不含** `English text, Latin letters`。按风格追加色彩抑制项——`blue-bright` 加 `brown or amber accents`；`wood-terracotta` 加 `blue or cool-toned accents`；`amber-cream` 加 `blue or cool-toned accents`。
+> 语言类负面词：语言统一英文，**不含** `English text, Latin letters`。按风格追加色彩抑制项——`blue-bright` 加 `brown or amber accents`；`wood-terracotta`、`amber-cream`、`elegant-cream` 均加 `blue or cool-toned accents`。
 
 ## 5. 元提示词（自动判风格 + 一键生成）
 
@@ -68,15 +69,17 @@ extra limbs, malformed hands or fingers, distorted or deformed product, inconsis
 - amber-cream（暖棕琥珀金）：深棕粗圆体+奶油白描边标题、琥珀金圆白线图标、米白胶囊、柔和暖色家居。适合毛绒玩具、陶瓷、厨具、母婴、宠物软品、通用居家品。
 - blue-bright（宝蓝明亮）：炭黑+宝蓝双色无衬线标题、浅蓝圆宝蓝线图标、白色参数卡/刻度/分解、高调暖白+光斑。适合小家电、智能设备、宠物电器、需参数信息图的产品。
 - wood-terracotta（暖木陶土）：深棕近黑+赤陶橙双色无衬线标题、深棕实心圆米白线图标、米白卡+赤陶橙数值胶囊、暖木家居+暖金光斑。适合实木/藤编家具、软装、北欧手作家居。
+- elegant-cream（雅致奶油轻奢）：黑色衬线体单色大标题、棕褐圆米白线图标、米白胶囊/信息卡、大理石梳妆台+香水+鲜花+金边镜、高调暖白光。适合首饰盒/珠宝手表收纳、化妆品收纳、香水、美妆工具、女性配饰、梳妆台用品。
 
 【判风格规则】
 1. 用户显式指定 → 直接用。
-2. 有参考图 → 按标题强调色与图标底色匹配；不匹配则询问是否登记新风格。
-3. 只有主体 → 木质家具/软装→wood-terracotta；小家电/智能/需参数→blue-bright；毛绒/陶瓷/厨具/母婴/宠物软品/通用→amber-cream；无法判断→amber-cream 并说明。
+2. 有参考图 → 按标题字形/强调色与图标底色匹配（衬线单色标题是 elegant-cream 强识别点）；不匹配则询问是否登记新风格。
+3. 只有主体 → 木质家具/软装→wood-terracotta；首饰盒/珠宝/化妆品收纳/香水/美妆/女性配饰→elegant-cream；小家电/智能/需参数→blue-bright；毛绒/陶瓷/厨具/母婴/宠物软品/通用→amber-cream；无法判断→amber-cream 并说明。
+4. 画面文案语言统一为英文。
 
 【输出结构】
 A. 选用风格 + 判断依据（一句话）
-B. 英文生图提示词：一段、自包含、整段可复制，含画幅、风格锚点、产品 hero、场景光斑、版式、双色标题与英文原文（English text only）
+B. 英文生图提示词：一段、自包含、整段可复制，含画幅、风格锚点、产品 hero、场景光斑、版式、对应风格标题与英文原文（English text only）
 C. 画面文字清单：标题分行、副标题、标签/参数卡英文原文
 D. 通用负面提示词（含按风格追加的色彩抑制项）
 
@@ -87,6 +90,7 @@ D. 通用负面提示词（含按风格追加的色彩抑制项）
 
 - **宠物饮水机**（主体判风格→blue-bright）：`a cordless cream-white pet water fountain with stainless-steel bowl` / 标题 `3L Capacity` + 参数卡
 - **花朵边几**（主体判风格→wood-terracotta）：`a two-tier flower-shaped walnut side table with matte-black steel frame` / 标题 `Small Table, / Big Style` + 竖排图标条
+- **三层旋转首饰盒**（主体判风格→elegant-cream）：`a three-tier rotating clear PET jewelry organizer box with wavy texture and silver bear handle` / 标题 `More Than Meets the Eye` + 米白胶囊
 - **毛绒长颈鹿玩具**（主体判风格→amber-cream）：`a mustard-yellow corduroy giraffe plush dog toy` / 标题 `PLAY ALL DAY` + 米白胶囊
 
 > 通用原则：风格由判断流程决定；风格定后只替换产品、场景、版式与文案，风格锚点、光线、图标系统、画幅保持固定。

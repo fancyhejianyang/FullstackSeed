@@ -66,12 +66,22 @@ describe('buildMaterialPrompt', () => {
     });
     expect(furniture).toContain('画面风格：竖版4:5暖木陶土居家电商海报');
     expect(furniture).toContain('赤陶橙');
+
+    // 首饰收纳 → 雅致奶油轻奢
+    const jewelry = buildMaterialPrompt({
+      prompt: '三层旋转首饰收纳盒，透明 PET 材质',
+      styleKey: 'warmEcomPoster',
+    });
+    expect(jewelry).toContain('画面风格：竖版4:5雅致奶油轻奢电商海报');
+    expect(jewelry).toContain('衬线体单色大标题');
   });
 
-  it('pickEcomPosterStyle 正确路由三类主体', () => {
+  it('pickEcomPosterStyle 正确路由四类主体', () => {
     expect(pickEcomPosterStyle('藤编收纳筐')).toBe('woodTerracotta');
     expect(pickEcomPosterStyle('智能扫地机器人')).toBe('blueBright');
     expect(pickEcomPosterStyle('陶瓷碗')).toBe('amberCream');
+    expect(pickEcomPosterStyle('三层旋转首饰盒')).toBe('elegantCream');
+    expect(pickEcomPosterStyle('木质首饰盒')).toBe('elegantCream');
     expect(pickEcomPosterStyle('未知品类')).toBe('amberCream');
   });
 
