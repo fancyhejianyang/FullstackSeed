@@ -45,8 +45,11 @@ describe('buildMaterialPrompt', () => {
       styleKey: 'warmEcomPoster',
     });
     expect(result).toContain('一只姜黄色长颈鹿毛绒玩具');
-    expect(result).toContain('画面风格：竖版4:5暖调居家电商产品海报');
+    expect(result).toContain('画面风格：竖版4:5明亮蓝调居家电商产品海报');
     expect(result).toContain('英文');
+    expect(result).toContain('宝蓝');
+    expect(result).toContain('炭黑');
+    expect(result).toContain('阳光光斑');
   });
 
   it('Temu 非尺寸图注入暖调海报标准，且置于原分镜提示词之前', () => {

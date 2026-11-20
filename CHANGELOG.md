@@ -1,5 +1,17 @@
 # CHANGELOG
 
+### 2026-11-20 暖调电商海报 Skill 升级 V2：明亮蓝调风格（对齐宠物饮水机参考图）
+
+依据用户提供的 7 张宠物饮水机电商海报，把 warm-ecom-poster 风格骨架从「暖棕+琥珀金」整体升级为「炭黑+宝蓝+高调暖白」的明亮蓝调风格，用户级与项目级 skill 同步更新、内容一致。核心变化：标题改为炭黑近黑与宝蓝双色分行的超大无衬线体（无描边）；点缀色由琥珀金/香槟金改为宝蓝（royal blue）；图标由琥珀金圆白线改为浅蓝圆底+宝蓝线性；背景由柔和暖光升级为带自然阳光光斑的高调暖白家居（粗针织地毯/浅木地板/布艺沙发/绿植）；版式新增双列参数表、刻度对比、材质分解引线、双信息卡四类；负面词新增 dark/muddy background、brown/amber accents 抑制项。
+
+- 用户级 `~/.workbuddy/skills/warm-ecom-poster/` 与项目级 `.workbuddy/skills/warm-ecom-poster/` 的 `SKILL.md`、`references/prompt-templates.md` 全量重写，diff 校验一致。
+- 后端 `ai-materials/ai-material.constants.ts`：`warmEcomPoster` 风格 prompt 与 `WARM_POSTER_TEMU_RULE` 注入总纲同步升级为 V2 蓝调标准，使项目实际生图与 skill 一致。
+- 内置模板 `miaoshou-temu-builtin-templates.ts` 的 `img-warm-poster-ecom` 模板（name/categoryPath/titleRule/imagePrompt/6 张轮播）同步升级 V2；`add-warm-poster-template.cjs` 注释与 fallback 名称同步。
+- spec 断言更新为新风格前缀，并新增「宝蓝/炭黑/阳光光斑」关键元素校验。
+- 保持兼容：skill 名与接入 key（`warmEcomPoster`）、模板 id（`img-warm-poster-ecom`）、注入判定逻辑与尺寸图白底口径均不变，无需迁移数据。
+
+验证：`ai-material.constants.spec.ts` 8/8 通过；本次改动文件 TS 检查无报错。内置模板变更需 `npm run build` 后按需重跑 `add-warm-poster-template.cjs` 才会写入已有数据库（未擅自操作数据库）。
+
 ### 2026-11-20 所有 Temu 模板生图统一按暖调电商海报标准（模块与尺寸图口径不变）
 
 让妙手/Temu 的图生图不管用哪个模板、哪套分镜，都按 warm-ecom-poster 的暖调海报标准出图；界面上的分镜模块（封面图/立体图/场景图/细节图/尺寸图/多角度图/套装图）名称与结构一律不改，尺寸图继续保留白底净底口径。
