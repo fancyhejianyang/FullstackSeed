@@ -1,5 +1,5 @@
 /**
- * 把「明亮蓝调电商海报」内置模板写入已存在的模板表（幂等）。
+ * 把「电商海报（自动风格）」内置模板写入已存在的模板表（幂等）。
  *
  * 背景：miaoshou-temu-template.service.list() 仅在模板表为空时才种入内置模板；
  * upgrade-all-templates-from-source.cjs 只 UPDATE 库中已存在的 id，会跳过新模板。
@@ -63,7 +63,7 @@ const TARGET_ID = 'img-warm-poster-ecom';
 
     const params = [
       tpl.id,
-      tpl.name || '明亮蓝调电商海报',
+      tpl.name || '电商海报（自动风格）',
       tpl.categoryId || '',
       tpl.categoryName || '',
       tpl.categoryPath || '',

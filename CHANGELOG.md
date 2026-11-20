@@ -1,5 +1,18 @@
 # CHANGELOG
 
+### 2026-11-20 电商海报 Skill 重构为多风格库 + 按主体自动判风格
+
+按用户进一步要求，把 skill 从「每次覆盖成单一风格」重构为「多风格库 + 根据主体自动判断风格」。用户提供花朵边几 9 张暖木陶土海报后，不再覆盖 V2，而是登记为新风格并加入自动路由。
+
+- skill 结构重构：`SKILL.md` 新增「风格决策流程」（优先级：用户显式指定 > 参考图特征匹配 > 主体品类路由 > 默认 amber-cream）与通用骨架；新增 `references/style-catalog.md`（三套风格速查表、路由细则、新风格登记流程）。
+- 三套风格拆为独立文件 `references/styles/`：`amber-cream.md`（V1 暖棕琥珀金）、`blue-bright.md`（V2 宝蓝明亮）、`wood-terracotta.md`（V3 暖木陶土，本轮依据边几图登记）。`prompt-templates.md` 改为与风格解耦的通用骨架 + 三套锚点表 + 自动判风格元提示词。用户级与项目级 skill diff 校验一致。
+- 后端 `ai-material.constants.ts`：新增 `ECOM_POSTER_STYLE_BLOCKS` 三套风格块与 `pickEcomPosterStyle()` 路由（木质家具→陶土 / 小家电智能→宝蓝 / 其余→琥珀金）；`warmEcomPoster` 风格项改为自动选风格（prompt 留空、label 改「自动选风格」）；`buildMaterialPrompt` 按主体注入风格；Temu 注入改为 `buildWarmPosterTemuRule()`（总纲头 + 自动匹配风格块），保留 `WARM_POSTER_TEMU_RULE` 兼容常量。
+- 内置模板 `img-warm-poster-ecom` 改为「自动风格」中性口径（不再写死宝蓝），风格交由后端注入；落库脚本注释/fallback 同步。
+- spec 重写风格断言并新增 `pickEcomPosterStyle` 三类路由用例。
+- 保持兼容：skill 名与接入 key（`warmEcomPoster`）、模板 id、尺寸图白底口径、注入判定逻辑均不变，无需迁移数据。
+
+验证：`ai-material.constants.spec.ts` 9/9 通过；本次改动文件 TS 检查无报错；无旧 `WARM_POSTER_TEMU_RULE` 残留引用。内置模板变更需 `npm run build` 后按需重跑 `add-warm-poster-template.cjs`（未擅自操作数据库）。
+
 ### 2026-11-20 暖调电商海报 Skill 升级 V2：明亮蓝调风格（对齐宠物饮水机参考图）
 
 依据用户提供的 7 张宠物饮水机电商海报，把 warm-ecom-poster 风格骨架从「暖棕+琥珀金」整体升级为「炭黑+宝蓝+高调暖白」的明亮蓝调风格，用户级与项目级 skill 同步更新、内容一致。核心变化：标题改为炭黑近黑与宝蓝双色分行的超大无衬线体（无描边）；点缀色由琥珀金/香槟金改为宝蓝（royal blue）；图标由琥珀金圆白线改为浅蓝圆底+宝蓝线性；背景由柔和暖光升级为带自然阳光光斑的高调暖白家居（粗针织地毯/浅木地板/布艺沙发/绿植）；版式新增双列参数表、刻度对比、材质分解引线、双信息卡四类；负面词新增 dark/muddy background、brown/amber accents 抑制项。

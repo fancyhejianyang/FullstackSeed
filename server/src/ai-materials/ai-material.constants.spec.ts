@@ -2,8 +2,10 @@ import {
   AI_MATERIAL_VIDEO_DURATIONS,
   AI_MATERIAL_VIDEO_RATIOS,
   AI_MATERIAL_VIDEO_REFERENCE_LIMIT_BYTES,
-  WARM_POSTER_TEMU_RULE,
+  WARM_POSTER_TEMU_RULE_HEAD,
   buildMaterialPrompt,
+  buildWarmPosterTemuRule,
+  pickEcomPosterStyle,
   shouldApplyWarmPoster,
 } from './ai-material.constants';
 
@@ -39,32 +41,56 @@ describe('buildMaterialPrompt', () => {
     ).toBe('海边日落\n画面风格：复古丝网印刷');
   });
 
-  it('暖调电商海报风格注入完整风格骨架并保留用户提示词', () => {
-    const result = buildMaterialPrompt({
+  it('暖调电商海报风格按主体自动选风格并保留用户提示词', () => {
+    // 宠物软品（默认）→ 暖棕琥珀金
+    const plush = buildMaterialPrompt({
       prompt: '一只姜黄色长颈鹿毛绒玩具',
       styleKey: 'warmEcomPoster',
     });
-    expect(result).toContain('一只姜黄色长颈鹿毛绒玩具');
-    expect(result).toContain('画面风格：竖版4:5明亮蓝调居家电商产品海报');
-    expect(result).toContain('英文');
-    expect(result).toContain('宝蓝');
-    expect(result).toContain('炭黑');
-    expect(result).toContain('阳光光斑');
+    expect(plush).toContain('一只姜黄色长颈鹿毛绒玩具');
+    expect(plush).toContain('画面风格：竖版4:5暖棕琥珀金居家电商海报');
+    expect(plush).toContain('琥珀金');
+
+    // 小家电 → 宝蓝明亮
+    const appliance = buildMaterialPrompt({
+      prompt: '一款无线宠物饮水机，3L 容量',
+      styleKey: 'warmEcomPoster',
+    });
+    expect(appliance).toContain('画面风格：竖版4:5宝蓝明亮居家电商海报');
+    expect(appliance).toContain('宝蓝');
+
+    // 木质家具 → 暖木陶土
+    const furniture = buildMaterialPrompt({
+      prompt: '胡桃木双层边几，黑色钢架',
+      styleKey: 'warmEcomPoster',
+    });
+    expect(furniture).toContain('画面风格：竖版4:5暖木陶土居家电商海报');
+    expect(furniture).toContain('赤陶橙');
   });
 
-  it('Temu 非尺寸图注入暖调海报标准，且置于原分镜提示词之前', () => {
-    const prompt = '【Temu风格总纲】基于参考产品图生成封面图，产品完整露出';
+  it('pickEcomPosterStyle 正确路由三类主体', () => {
+    expect(pickEcomPosterStyle('藤编收纳筐')).toBe('woodTerracotta');
+    expect(pickEcomPosterStyle('智能扫地机器人')).toBe('blueBright');
+    expect(pickEcomPosterStyle('陶瓷碗')).toBe('amberCream');
+    expect(pickEcomPosterStyle('未知品类')).toBe('amberCream');
+  });
+
+  it('Temu 非尺寸图按主体注入对应海报风格总纲，且置于原分镜提示词之前', () => {
+    const prompt = '【Temu风格总纲】基于参考产品图生成封面图，胡桃木边几产品完整露出';
     expect(shouldApplyWarmPoster(prompt)).toBe(true);
     const result = buildMaterialPrompt({ prompt, styleKey: 'original' });
-    expect(result).toContain(WARM_POSTER_TEMU_RULE);
-    expect(result.indexOf(WARM_POSTER_TEMU_RULE)).toBeLessThan(result.indexOf(prompt));
+    const rule = buildWarmPosterTemuRule(prompt);
+    expect(result).toContain(WARM_POSTER_TEMU_RULE_HEAD);
+    expect(result).toContain(rule);
+    expect(result).toContain('赤陶橙');
+    expect(result.indexOf(WARM_POSTER_TEMU_RULE_HEAD)).toBeLessThan(result.indexOf(prompt));
   });
 
   it('Temu 尺寸图保留白底口径，不注入暖调海报标准', () => {
     const prompt = '基于参考产品图生成 Temu 尺寸净底图：纯白无缝背景，长宽高数值由程序叠加';
     expect(shouldApplyWarmPoster(prompt)).toBe(false);
     const result = buildMaterialPrompt({ prompt, styleKey: 'original' });
-    expect(result).not.toContain(WARM_POSTER_TEMU_RULE);
+    expect(result).not.toContain(WARM_POSTER_TEMU_RULE_HEAD);
     expect(result).toContain('尺寸净底图');
   });
 
@@ -76,6 +102,6 @@ describe('buildMaterialPrompt', () => {
   it('Temu 兜底总纲话术同样注入暖调海报标准', () => {
     const prompt = '白底商品图，保留商品真实外观与颜色';
     expect(shouldApplyWarmPoster(prompt)).toBe(true);
-    expect(buildMaterialPrompt({ prompt, styleKey: 'original' })).toContain(WARM_POSTER_TEMU_RULE);
+    expect(buildMaterialPrompt({ prompt, styleKey: 'original' })).toContain(WARM_POSTER_TEMU_RULE_HEAD);
   });
 });
