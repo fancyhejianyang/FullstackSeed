@@ -1,5 +1,68 @@
 # CHANGELOG
 
+### 2026-11-28 项目生图逻辑切换为 1688 七槽套图（1:1）
+
+- 新增 `server/src/channels/miaoshou/temu/temu-1688-suite-presets.ts`：把 1688 官方采购助手 AI 作图的真实 prompt 结构固化为默认预设——白底主图 / 主图1 / 主图2 / 细节1 / 细节2 / 场景1 / 场景2 共 7 张，另加 1 张项目尺寸图（第 8 张）。每条带 `【1688套图｜slot】` 内部标记；结构为 `风格｜光线｜空间｜质感 + 镜头指令`，7 组真实风格前缀按品类粗粒度路由。
+- 后端 `ai-material.constants.ts`：`buildMaterialPrompt` 检测到 1688 标记时，剥掉标记并追加 1688 总纲（商品保真 + 同套风格一致 + 白底/实景分流），不再叠暖调海报总纲；未标记的旧 Temu 分镜仍走原逻辑，兼容老模板。
+- 新模板/自动建模板：`miaoshou-temu-template.service.ts` 的 SEED、`miaoshou-template-autofill.service.ts` 均改用 1688 预设；前端 `carousel-presets.ts`、`templateStore.ts` 默认 8 张，`AiTemplatePanel.vue` 默认槽位名同步。
+- 前端生成链路：`ProductWorkbench.vue` / `ProductTable.vue` 对 1688 提示词不再叠加 `shotDirectiveFor` 和旧模板 `imagePrompt` 尾巴，避免两套镜头/白底指令打架；题图数缺省 8。
+- 旧模板迁移：新增 `server/scripts/upgrade-templates-to-1688-suite.cjs`，默认 dry-run，`--apply` 才写库，写前备份到 `server/scripts/backups/`；dry-run 列出 18 条旧模板，尚未写库。
+- 验证：后端 46 个相关测试通过；`npm run build` 通过；前端 `vue-tsc --noEmit` 0 报错。
+
+### 2026-11-27 多人共用加固：乐观锁、每日备份、妙手排队可见
+
+- 背景：三人共用同一套后台与妙手凭证，出现「两人改同一商品互相覆盖」「数据只有一份无备份」「写入排队看不见，用户以为卡死反复点」三类问题。
+- 乐观锁：`miaoshou_product_results` 加 `version` + `updatedBy`（迁移 `1795000500000-AddMiaoshouProductResultVersion`）。保存带 `expectedVersion` 时用 `UPDATE ... WHERE id=? AND version=?` 原子自增，不匹配返回 **409**「该商品已被 XX 修改，请刷新后再保存」；不带版本号仍后写生效（兼容脚本/旧前端）；`updatedBy` 取自登录态不接受前端传；只补图仍不覆盖已存 `resultJson`；并发首插撞 `ER_DUP_ENTRY` 退化为更新。
+- 前端：`taskStore` 记服务端版本（hydrate 播种、保存成功更新），409 时提示并停止自动重写，避免反复报错刷屏。
+- 备份：`scripts/backup.ps1` + 计划任务 `FullstackSeed-Backup`（SYSTEM，每日 03:00，保留 7 份，`robocopy /E` 增量同步 uploads）。踩坑两处：PowerShell `>` 会把 mysqldump 写成 UTF-16（导入报 `ASCII '\0'`）、`Start-Process` 因 `HTTPS_PROXY`/`https_proxy` 大小写重复抛异常，均改用 `cmd /c` 重定向。dump 不加 `--databases`，可恢复进任意库名。恢复演练：74 表 / users=3 / product_results=10 与生产一致。
+- 排队可见：新增 `inspectUpstreamThrottle()`（只读，不占号）与 `GET /api/channels/miaoshou/temu-full/queue`，返回 `intervalMs / queueAhead / waitMs`；工作台状态栏每 5 秒刷新，忙时显示「妙手排队 N 个 · 约 X 秒」。`waitMs` 含新请求自己那一格，与「前面几个 × 间隔」自洽。
+- 验证：`src/common/runtime` + `src/channels/miaoshou` 共 256 个测试通过（新增 5 个节流快照用例）；真机 3 并发写入时快照 `queueAhead=3, waitMs≈3.2s`，结束后归零；前后端 200，未登录访问队列接口 401。
+
+### 2026-11-26 尺寸图标注标准换成 v2（细线压边箭头 + 裸字双单位）
+
+- 问题：老版式把数值压在「米白圆角胶囊」里、线型随背景纹理自动切实线/虚线，和在售尺寸图（一条细线 + 两端箭头 + 端点界标 + 单行 `cm / in`）不一致；薄件（挂画/相框厚度 0.8cm）英寸按 1 位小数会写成 `0.3 in`，与实物差一档。
+- 改 `server/scripts/annotate_size.py`（标准本体，整份重写）：
+  - 版式：产品居中，左侧竖线标高（文字旋转 90° 自下而上）、下方横线标宽、厚度与宽度同侧另起一行并按 `depth/width` 真实比例缩短；宽扁产品（宽/高 ≥1.15）自动反向（宽在上、高在右）。
+  - 线：3px 深灰实线 + 两端实心三角箭头 + 端点 10px 界标；产品棱边到尺寸线用浅灰虚线引出线，端点贴产品真实轮廓。虚线只用于引出线，主线固定实线。
+  - 极小尺寸（<2cm 或像素跨度 <30px）只画界标不画箭头，避免两箭头互压看不清。
+  - 文字去掉胶囊：cm 加粗 + ` / xx in` 小字灰色，同一行；暗底自动改白字 + 浅描边（仍不用胶囊）。
+  - 白底图排版：把商品按比例装进「标注安全区」（左约 19%、上 11%、下 25% 留给尺寸线与文字），产品尽量居中、只在对冲尺寸线时让位；非方图或场景图做 1:1 时用居中补底，绝不拉伸产品。
+  - 挂件类：按行/列墨迹覆盖率剔除挂绳、链条这类极细结构，高度按商品本体量（本体本身就很细时自动退回，不会把商品判没）。
+- 改 `server/src/channels/miaoshou/miaoshou-size-label.service.ts`：`cmToInches` 支持 `places`；`formatSizeLabel` 薄件（<2cm）保留 2 位小数（`0.8 cm / 0.31 in`）。
+- 未改：底图生成侧提示词（尺寸净底图仍按原总纲）、产物格式（仍 PNG）、上传链路。
+- 验证：4 款真实商品底图出图通过（装饰画 80×60×10、猫框 25×20×0.8、挂毯 90×90×3、推车 92.5×49×47）；非白底场景图分支另测通过；`jest` 两个 spec 17/17 通过。
+
+### 2026-11-20 修复海报风格不生效（生图仍为白底）：风格总纲改为后置 + 严禁纯白背景
+
+- 问题：Temu/妙手生图仍输出白底图，看起来"没按 skill 风格"。
+- 取证：查任务快照 `finalPrompt`（真正发给模型的内容），确认风格总纲**已注入**，但同一 prompt 同时含原分镜的「纯白无缝背景 RGB(255,255,255)」。
+- 根因：指令冲突。原实现 `总纲 + 原 prompt`，总纲在前、白底指令在后；模型对靠后指令权重更高，于是遵循白底。前置的"以本段为准"压不住后置的具体白底指令。
+- 修复：`buildMaterialPrompt` 拼接顺序改为 `原 prompt + 总纲`（总纲后置）；`WARM_POSTER_TEMU_RULE_HEAD` 强化为「最高优先级、严禁纯白/白底/无缝影棚、必须完全重绘背景，即使参考图是白底也不保留」。spec 断言同步改为总纲在后并断言含"严禁纯白"。
+- 影响面：仅非尺寸图（尺寸图仍走白底净底 + 程序叠 cm/in）；skill 名、接入 key、模板数据均不变。
+- 验证：`ai-material.constants.spec.ts` 9/9 通过；`tsc` 重编 dist；重启后端服务，docs 200。
+
+### 2026-11-20 修复详情页生图「暂停」：本机地址跳过妙手图床上传
+
+- 问题：详情页生成套图时画面像卡住/暂停，商品图只显示一部分。
+- 排查：`material_generation_tasks` 显示最近 6 张任务（同一商品）全部 succeeded，后端无卡住任务，是前端显示滞后。
+- 根因：`runGallery` 每张生成后都要 `uploadMiaoshouImageLink` 上传妙手图床才计入显示；本机跑时图片是 `/uploads` 或 localhost，妙手图床访问不到，每张都白等一次网络超时，整套看起来像"暂停"。
+- 修复：`ProductWorkbench.runGallery` 增加本机地址判断，`/uploads`、`localhost`、`127.0.0.1` 直接跳过上传、立即显示本地图，只有公网地址才走上传。注意：上一轮把 upload-link 超时放宽到 60s 方向相反，会让每张卡更久，现由「跳过本机上传」从根本上解决。
+- 验证：`vue-tsc --noEmit` 0 报错；`npx vite build --emptyOutDir false` 重建 dist 生效。
+
+### 2026-11-20 修复接口 15 秒超时：模板匹配/妙手代理接口放宽超时
+
+- 问题：前端报 `timeout of 15000ms exceeded`。全局 axios 默认 `timeout: 15000`（`web/src/utils/request.ts`），多数耗时接口已单独放宽，但 `templates/match` 等仍是默认值。
+- 根因：`templates/match` 后端「关键词优先、模型兜底」——关键词命不中会调 `aiMatch()` 批量模型判定，耗时远超 15 秒；`images/upload-link` 及妙手外部 API 代理（采集箱列表/删除、店铺、详情、类目检索、类目规则）同样是外部网络，15 秒默认偏短。
+- 修复：`match` 放宽到 120 秒；`upload-link` 与妙手外部代理接口统一放宽到 60 秒。纯前端 axios 配置，后端无需改动。
+- 验证：`vue-tsc --noEmit` 0 报错；`npx vite build --emptyOutDir false` 重建 dist 生效。
+
+### 2026-11-20 修复生图张数超出「题图数」设定：详情页应用上限 + 生成结果不再累积
+
+- 问题：设了「题图数 6」，商品图却出现 12 张。排查：激活模板 `img-storage-54156` 只有 7 条轮播，说明多出的来自重复生成累积。
+- 根因：① `ProductWorkbench` 的 settings 类型漏了 `imageCount`，`runGallery()` 直接用模板全部轮播、完全不读题图数；② 生成结果用 `[...baseImages, ...produced]` 追加，重复点生成会 6+6 累积成 12。`ProductTable` 虽有限制，但 `extraImages` 同样是无上限追加。
+- 修复：`ProductWorkbench` 补 `imageCount` 类型，`runGallery` 按 `min(轮播数, imageCount)` 截断；生成结果改为「本次优先 + 按题图数收敛」（`generatedImages`、`result.imgUrls`），列表页 `extraImages` 同样 slice(limit)；`generateGallery` 的尺寸图检测也基于截断后的列表，避免设 5 张时仍弹尺寸框。
+- 验证：`vue-tsc --noEmit` 0 报错；重新 `npm run build` 让 vite preview 生效。
+
 ### 2026-11-20 修复批量生图 MySQL 1213 死锁：create 改两段短事务
 
 - 问题：批量图生图时 `/temu-full/ai/process-image-url` 返回 500 `Deadlock found when trying to get lock`。根因是 `AiMaterialsService.create` 把慢速文件存储（`stageAndStore` 写磁盘/OSS）与多表悲观锁包在同一个事务里，持锁时间长，并发请求交叉持锁触发死锁。
