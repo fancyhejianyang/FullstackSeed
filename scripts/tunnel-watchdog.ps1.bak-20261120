@@ -1,0 +1,31 @@
+﻿# 常驻看门狗：保证本机始终有一条可用的临时公网隧道。
+#
+# quick tunnel 会因为会话回收、网络切换等原因消失；一旦消失，
+# 就重新跑 quick-tunnel-run.cmd（它会拿到新地址并热更新运行时配置）。
+# 这个脚本由计划任务 TemuQuickTunnel 常驻执行，所以任务状态长期显示「正在运行」是正常的。
+
+$ErrorActionPreference = 'Stop'
+$runner = Join-Path $PSScriptRoot 'quick-tunnel-run.cmd'
+$cf = 'D:\tools\cloudflared.exe'
+
+if (-not (Test-Path $runner)) {
+  Write-Error "找不到 $runner"
+  exit 1
+}
+if (-not (Test-Path $cf)) {
+  Write-Error "找不到 $cf"
+  exit 1
+}
+
+while ($true) {
+  $running = @(Get-Process cloudflared -ErrorAction SilentlyContinue).Count -gt 0
+  if (-not $running) {
+    try {
+      # runner 自带 taskkill / start / 写配置，且没有 pause，不会卡住
+      & $runner | Out-Null
+    } catch {
+      # 网络不通等暂时性失败：20 秒后再试，不要退出看门狗
+    }
+  }
+  Start-Sleep -Seconds 20
+}

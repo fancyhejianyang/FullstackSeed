@@ -29,7 +29,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "migration:baseline": "node scripts/migration-baseline.cjs"
   },
   "dependencies": {
     "@langchain/core": "^1.2.8",
@@ -49,6 +50,7 @@
     "class-validator": "^0.15.1",
     "exceljs": "^4.4.0",
     "helmet": "^8.1.0",
+    "ioredis": "^5.11.1",
     "joi": "^18.0.2",
     "jszip": "^3.10.1",
     "langchain": "^1.5.9",
@@ -109,6 +111,10 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/src/migrations/archive/"
+    ]
   }
 }

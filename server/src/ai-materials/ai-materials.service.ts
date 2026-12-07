@@ -83,6 +83,8 @@ export class AiMaterialsService implements OnModuleInit, OnModuleDestroy {
   private readonly workerId = randomUUID();
   private readonly logger = new Logger(AiMaterialsService.name);
   private timer?: ReturnType<typeof setInterval>;
+  private expiryTimer?: ReturnType<typeof setInterval>;
+  private sweeping = false;
   private draining = false;
   private stopped = false;
   private activeAbort?: AbortController;
@@ -106,12 +108,71 @@ export class AiMaterialsService implements OnModuleInit, OnModuleDestroy {
       );
     }, 2000);
     this.timer.unref();
+
+    /**
+     * 生成图「即用即丢」：写入妙手后本地/公网临时图就没有价值了。
+     * 默认保留 3 天后清掉素材记录与其文件；AI_MATERIAL_RETENTION_DAYS=0 可关闭。
+     * 每小时扫一次，启动时延迟 1 分钟跑一次（避开启动高峰）。
+     */
+    this.expiryTimer = setInterval(() => {
+      void this.sweepExpired().catch(() =>
+        this.logger.warn('过期生成图清理暂不可用，将稍后重试'),
+      );
+    }, 60 * 60 * 1000);
+    this.expiryTimer.unref();
+    const warmup = setTimeout(() => {
+      void this.sweepExpired().catch(() => undefined);
+    }, 60 * 1000);
+    warmup.unref();
   }
 
   onModuleDestroy() {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.expiryTimer) clearInterval(this.expiryTimer);
     this.activeAbort?.abort();
+  }
+
+  /**
+   * 清理过期的 AI 生成图：先软删素材记录（会释放文件引用），
+   * 再把进入 pending_delete 的受管文件交给统一清理器真正删盘/删对象。
+   * 返回 { removed, files }，也供手动触发接口使用。
+   */
+  async sweepExpired(retentionDays?: number): Promise<{ removed: number; files: number }> {
+    const configured = retentionDays ?? Number(process.env.AI_MATERIAL_RETENTION_DAYS ?? 3);
+    if (!Number.isFinite(configured) || configured <= 0) return { removed: 0, files: 0 };
+    if (this.sweeping) return { removed: 0, files: 0 };
+    this.sweeping = true;
+    try {
+      const cutoff = new Date(Date.now() - configured * 24 * 60 * 60 * 1000);
+      const expired = await this.materials.find({
+        where: { updatedAt: LessThan(cutoff) },
+        order: { id: 'ASC' },
+        take: 200,
+        select: { id: true, userId: true },
+      });
+      let removed = 0;
+      for (const row of expired) {
+        try {
+          await this.remove(row.id, row.userId);
+          removed += 1;
+        } catch {
+          // 正在生成 / 已被别人删掉的跳过，下一轮再看
+        }
+      }
+      let files = 0;
+      if (removed) {
+        const preview = await this.managedFiles.cleanupPreview('ai-materials', 200);
+        if (preview.fileIds.length) {
+          const result = await this.managedFiles.cleanup(preview.fileIds, 'ai-materials');
+          files = result.deleted;
+        }
+        this.logger.log(`过期生成图已清理：${removed} 个素材、${files} 个文件（保留 ${configured} 天）`);
+      }
+      return { removed, files };
+    } finally {
+      this.sweeping = false;
+    }
   }
 
   async findAll(query: QueryAiMaterialDto, userId: number) {
@@ -202,54 +263,81 @@ export class AiMaterialsService implements OnModuleInit, OnModuleDestroy {
       generationMode,
       dto.referenceMedia,
     );
-    const material = await this.materials.manager.transaction(
-      async (manager) => {
-        const materials = manager.getRepository(AiMaterial);
-        const material = await materials.save(
-          materials.create({
-            userId,
-            prompt: dto.prompt.trim(),
-            styleKey: dto.styleKey,
-            customStyle:
-              dto.styleKey === 'custom'
-                ? dto.customStyle?.trim() || null
-                : null,
-            aiConfigId: dto.aiConfigId,
-            generationMode,
-            mediaType,
-            currentMediaType: null,
-            videoResolution: dto.videoResolution ?? '720P',
-            videoRatio: dto.videoRatio ?? 'adaptive',
-            videoDuration: dto.videoDuration ?? 5,
-            referenceFileId: null,
-            referenceImageUrl: null,
-            referenceMedia,
-            currentFileId: null,
-            currentImageUrl: null,
-            version: 1,
-            generationRevision: 0,
-            generationStatus: 'idle',
-            generationError: null,
-          }),
-        );
-        if (!source) return material;
-        const file = await this.managedFiles.stageAndStore(source, {
-          ownerId: userId,
-          materialId: material.id,
-          revision: material.version,
-        });
-        await this.managedFiles.replaceMaterialSourceReference(manager, {
-          ownerId: userId,
-          materialId: material.id,
-          newFileId: file.id,
-          oldFileId: null,
-        });
-        material.referenceFileId = file.id;
-        material.referenceImageUrl = file.publicUrl;
-        return materials.save(material);
-      },
-    );
-    return { ...material, currentMediaUrl: material.currentImageUrl };
+    // 第一段短事务：只落素材行拿到 id，不触碰文件存储。
+    // 文件写入是慢速 IO（磁盘/OSS），绝不能与多表悲观锁放在同一个事务里，
+    // 否则批量图生图时多个请求会交叉持锁，触发 MySQL 1213 死锁。
+    const material = await this.materials.manager.transaction(async (manager) => {
+      const materials = manager.getRepository(AiMaterial);
+      return materials.save(
+        materials.create({
+          userId,
+          prompt: dto.prompt.trim(),
+          styleKey: dto.styleKey,
+          customStyle:
+            dto.styleKey === 'custom' ? dto.customStyle?.trim() || null : null,
+          aiConfigId: dto.aiConfigId,
+          generationMode,
+          mediaType,
+          currentMediaType: null,
+          videoResolution: dto.videoResolution ?? '720P',
+          videoRatio: dto.videoRatio ?? 'adaptive',
+          videoDuration: dto.videoDuration ?? 5,
+          referenceFileId: null,
+          referenceImageUrl: null,
+          referenceMedia,
+          currentFileId: null,
+          currentImageUrl: null,
+          version: 1,
+          generationRevision: 0,
+          generationStatus: 'idle',
+          generationError: null,
+        }),
+      );
+    });
+    if (!source)
+      return { ...material, currentMediaUrl: material.currentImageUrl };
+
+    // 事务外：慢速文件 IO（reserve + 写磁盘/OSS），此时不持有任何 DB 事务锁。
+    let file: Awaited<ReturnType<ManagedFilesService['stageAndStore']>>;
+    try {
+      file = await this.managedFiles.stageAndStore(source, {
+        ownerId: userId,
+        materialId: material.id,
+        revision: material.version,
+      });
+    } catch (error) {
+      // 文件存储失败：清理刚建的素材行，避免留下不可用的孤立素材。
+      await this.materials.softDelete({ id: material.id, userId });
+      throw error;
+    }
+
+    // 第二段短事务：只做引用替换 + 回写引用字段，持锁时间极短。
+    try {
+      const updated = await this.materials.manager.transaction(
+        async (manager) => {
+          const materials = manager.getRepository(AiMaterial);
+          const current = await materials.findOne({
+            where: { id: material.id, userId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!current) throw new NotFoundException('素材不存在');
+          await this.managedFiles.replaceMaterialSourceReference(manager, {
+            ownerId: userId,
+            materialId: material.id,
+            newFileId: file.id,
+            oldFileId: null,
+          });
+          current.referenceFileId = file.id;
+          current.referenceImageUrl = file.publicUrl;
+          return materials.save(current);
+        },
+      );
+      return { ...updated, currentMediaUrl: updated.currentImageUrl };
+    } catch (error) {
+      // 引用替换失败：清理刚建的素材行；staged 文件由 deleteAfter 队列兜底回收。
+      await this.materials.softDelete({ id: material.id, userId });
+      throw error;
+    }
   }
 
   async update(

@@ -119,18 +119,20 @@ export function videoGenerationRequest(
   }
   if (protocol !== 'dashscope')
     throw new BadRequestException('所选协议不支持视频生成');
+  // 首帧素材的字段名随万相版本变化：wan2.7 起改成 media 数组（用 type 标注首帧/尾帧/音频），
+  // wan2.6 及更早只认 img_url 字符串。字段发错会被判成"缺少输入图片"。
+  const firstFrame = payload.referenceImageDataUrl;
+  const firstFrameField = dashscopeFirstFrameField(payload.model);
   return {
     model: payload.model,
     input: {
       prompt: payload.prompt.slice(0, WAN_VIDEO_PROMPT_MAX_LENGTH),
       ...(payload.generationMode === 'referenceToVideo'
         ? { media: payload.referenceMedia }
-        : payload.referenceImageDataUrl
-          ? {
-              media: [
-                { type: 'first_frame', url: payload.referenceImageDataUrl },
-              ],
-            }
+        : firstFrame
+          ? firstFrameField === 'media'
+            ? { media: [{ type: 'first_frame', url: firstFrame }] }
+            : { img_url: firstFrame }
           : {}),
     },
     parameters: {
@@ -140,6 +142,19 @@ export function videoGenerationRequest(
       prompt_extend: true,
     },
   };
+}
+
+/**
+ * 万相首帧素材字段：wan2.7+ 用 media 数组，wan2.6 及更早用 img_url。
+ * 非万相模型（如 qwen 系列）按新规范走 media。
+ */
+function dashscopeFirstFrameField(model: string): 'media' | 'img_url' {
+  const match = model.match(/^wan(\d+)\.(\d+)/i);
+  if (!match) return 'media';
+  const [, major, minor] = match;
+  return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 7)
+    ? 'media'
+    : 'img_url';
 }
 
 export function videoTaskId(

@@ -1,0 +1,20 @@
+# 命名隧道配置模板（由 scripts/setup-named-tunnel.ps1 自动生成 config.yml）
+# 手动改的时候注意：
+#   - tunnel 填隧道 UUID，不是隧道名字；
+#   - credentials-file 用正斜杠，Windows 路径反斜杠在 YAML 里要转义；
+#   - 最后一条必须是没有 hostname 的兜底规则，否则 cloudflared 拒绝启动。
+
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: C:/Users/Administrator/.cloudflared/00000000-0000-0000-0000-000000000000.json
+no-autoupdate: true
+
+ingress:
+  # 只把图片目录（后端 4000 的 /uploads）暴露出去，页面仍然走内网/localhost
+  - hostname: img.example.com
+    service: http://localhost:4000
+
+  # 如果以后也想从外网直接打开页面，再加一条（vite 预览 5173）：
+  # - hostname: app.example.com
+  #   service: http://localhost:5173
+
+  - service: http_status:404

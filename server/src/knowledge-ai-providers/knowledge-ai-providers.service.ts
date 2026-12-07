@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  GatewayTimeoutException,
   Injectable,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { In, Like, Repository } from 'typeorm';
@@ -217,13 +219,37 @@ export class KnowledgeAiProvidersService {
     return this.executionSignal.run(composedSignal, run);
   }
 
+  /**
+   * 模型 HTTP 调用的兜底超时。
+   *
+   * 之前只挂了「客户端断开」的信号，模型端一旦挂起，请求会一直悬着：
+   * 前端 300 秒超时先放弃，服务端仍在跑并继续烧 token，连接也不释放。
+   * 默认 180 秒（长回答/流式生成留余量），可用 AI_REQUEST_TIMEOUT_MS 覆盖。
+   */
+  private requestTimeoutMs(): number {
+    const configured = Number(this.config?.get<string>('AI_REQUEST_TIMEOUT_MS') ?? '');
+    return Number.isFinite(configured) && configured > 0 ? configured : 180_000;
+  }
+
   private fetchWithExecution(
     url: string,
     init: RequestInit,
   ): Promise<Response> {
-    const signal = this.executionSignal.getStore();
-    signal?.throwIfAborted();
-    return fetch(url, { ...init, ...(signal ? { signal } : {}) });
+    const parentSignal = this.executionSignal.getStore();
+    parentSignal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs());
+    const signal = parentSignal
+      ? AbortSignal.any([parentSignal, timeoutSignal])
+      : timeoutSignal;
+    return fetch(url, { ...init, signal }).catch((error: unknown) => {
+      // 客户端主动断开时 parentSignal 也会 abort，那种情况保持原始错误，不误报成超时
+      if (timeoutSignal.aborted && !parentSignal?.aborted) {
+        throw new GatewayTimeoutException(
+          `模型接口超过 ${Math.round(this.requestTimeoutMs() / 1000)} 秒未返回，已中断；请检查模型服务状态或稍后重试`,
+        );
+      }
+      throw error;
+    });
   }
 
   constructor(
@@ -233,6 +259,8 @@ export class KnowledgeAiProvidersService {
     private readonly featureConfigRepository: Repository<AiFeatureConfig>,
     private readonly logRecordsService: LogRecordsService,
     @Optional() private readonly endpoints?: ModelEndpointsService,
+    /** 末尾追加且可选：保持既有构造顺序（含单测里的 new）不变 */
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   async findAll(query: QueryKnowledgeAiProviderDto) {
@@ -864,9 +892,15 @@ export class KnowledgeAiProvidersService {
       throw new BadRequestException('该大模型账号未配置密钥');
     }
 
+    // 视觉调用必须落在「视觉模型目录」里。调用方传的多半是内容创作配置的模型
+    // （往往是为了文本质量挑的纯文本模型），直接沿用会让 visionModels 形同虚设：
+    // 比如 deepseek-v4-pro 只接文本，带图必然失败，而目录里配的 deepseek-flash 是支持图片的。
+    // 所以：传进来的模型在视觉目录里才用它，否则取视觉目录第一项。
+    const visionModels = this.parseModels(provider.visionModels);
+    const requested = payload.model?.trim();
     const model = this.resolveModel(
       this.joinModelTexts(provider.visionModels, provider.models),
-      payload.model,
+      requested && visionModels.some((item) => item.code === requested) ? requested : visionModels[0]?.code,
     );
     return {
       providerId: provider.id,

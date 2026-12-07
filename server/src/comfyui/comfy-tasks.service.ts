@@ -26,6 +26,7 @@ import {
   sanitizeComfyWorkflow,
   type ComfyApiGraph,
 } from './comfy-workflow-sanitizer';
+import { runScheduledTick } from '../common/runtime/distributed-lease';
 type OutputDescriptor = {
   filename: string;
   subfolder?: string;
@@ -64,8 +65,18 @@ export class ComfyTasksService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    this.timer = setInterval(() => void this.tick(), 3000);
-    void this.tick();
+    this.timer = setInterval(() => void this.scheduledTick(), 3000);
+    void this.scheduledTick();
+  }
+
+  /**
+   * 一次只允许一个实例推进 ComfyUI 队列。
+   *
+   * tick 里是「先查 pending，再提交给 ComfyUI」，两个实例同时查到同一条会重复出图、白烧算力。
+   * 租约按单次任务最长耗时给足 15 分钟，执行完立刻释放。
+   */
+  private scheduledTick() {
+    return runScheduledTick('comfyui-tasks', 15 * 60_000, () => this.tick());
   }
 
   onModuleDestroy() {

@@ -18,6 +18,13 @@ import type { KnowledgeAiChatService } from '../knowledge-ai-chat/knowledge-ai-c
 import type { ProductCatalogService } from '../product-catalog/product-catalog.service';
 import type { AgentAppsService } from './agent-apps.service';
 import { AgentWorkspaceService } from './agent-workspace.service';
+import {
+  buildAgentSystemPrompt,
+  resolveBusinessToolKey,
+  resolveExecutionToolKey,
+  toolUnavailableReason,
+} from './agent-tool-policy';
+import { buildExecutionMetadata } from './agent-execution-metadata';
 import { AgentModelRouterService } from './agent-model-router.service';
 import type { AgentMediaService } from './agent-media.service';
 import { AgentPendingAction } from './entities/agent-pending-action.entity';
@@ -452,17 +459,8 @@ describe('AgentWorkspaceService ownership and state guards', () => {
   });
 
   it('snapshots executable configuration by version without exposing raw instructions', () => {
-    const metadata = Reflect.get(service, 'executionMetadata') as (
-      app: AgentApp,
-      startedAt: Date,
-    ) => {
-      configSnapshot: Record<string, unknown>;
-      configVersion: string;
-      leaseExpiresAt: Date;
-    };
     const startedAt = new Date('2026-10-18T00:00:00.000Z');
-    const result = metadata.call(
-      service,
+    const result = buildExecutionMetadata(
       {
         id: 2,
         name: '测试 Agent',
@@ -488,30 +486,12 @@ describe('AgentWorkspaceService ownership and state guards', () => {
   });
 
   it('treats normal answers as baseline model capability instead of a tool', () => {
-    const resolveBusinessToolKey = Reflect.get(
-      service,
-      'resolveBusinessToolKey',
-    ) as (action: string) => string | null;
-    const resolveExecutionToolKey = Reflect.get(
-      service,
-      'resolveExecutionToolKey',
-    ) as (action: string) => string;
+    expect(resolveBusinessToolKey('answer')).toBeNull();
+    expect(resolveBusinessToolKey('clarify')).toBeNull();
+    expect(resolveBusinessToolKey('query')).toBe('product.query');
+    expect(resolveExecutionToolKey('answer')).toBe('model.chat');
 
-    expect(resolveBusinessToolKey.call(service, 'answer')).toBeNull();
-    expect(resolveBusinessToolKey.call(service, 'clarify')).toBeNull();
-    expect(resolveBusinessToolKey.call(service, 'query')).toBe('product.query');
-    expect(resolveExecutionToolKey.call(service, 'answer')).toBe('model.chat');
-
-    const buildAgentSystemPrompt = Reflect.get(
-      service,
-      'buildAgentSystemPrompt',
-    ) as (
-      app: Partial<AgentApp>,
-      user: AuthUser,
-      executableToolKeys: string[],
-    ) => string;
-    const systemPrompt = buildAgentSystemPrompt.call(
-      service,
+    const systemPrompt = buildAgentSystemPrompt(
       {
         responsibility: '产品助手',
         instructionMarkdown: '# 工作目标\n\n回答产品问题。',
@@ -761,15 +741,9 @@ describe('AgentWorkspaceService ownership and state guards', () => {
   });
 
   it('distinguishes write-off, no grant and missing employee permissions', () => {
-    const reason = Reflect.get(service, 'toolUnavailableReason') as (
-      app: AgentApp,
-      key: string,
-      user: AuthUser,
-      executable: string[],
-    ) => string | null;
+    const reason = toolUnavailableReason;
     expect(
-      reason.call(
-        service,
+      reason(
         { ...app, writeEnabled: false },
         'productSku.create',
         currentUser,
@@ -777,8 +751,7 @@ describe('AgentWorkspaceService ownership and state guards', () => {
       ),
     ).toContain('总开关已关闭');
     expect(
-      reason.call(
-        service,
+      reason(
         { ...app, toolKeys: [] },
         'productSku.create',
         currentUser,
@@ -786,15 +759,14 @@ describe('AgentWorkspaceService ownership and state guards', () => {
       ),
     ).toContain('未授权');
     expect(
-      reason.call(
-        service,
+      reason(
         app,
         'productSku.create',
         { ...currentUser, permissions: ['Product.read'] },
         ['productSku.create'],
       ),
     ).toContain('缺少业务权限');
-    expect(reason.call(service, app, 'demo.delete', currentUser, [])).toContain(
+    expect(reason(app, 'demo.delete', currentUser, [])).toContain(
       '尚未接通',
     );
   });

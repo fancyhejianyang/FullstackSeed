@@ -1,0 +1,146 @@
+﻿# ============================================================
+# TemuQuickTunnel 看门狗（2026-11-20 重写版）
+# 由计划任务 TemuQuickTunnel 以 -WindowStyle Hidden 启动：
+#   1. 全程不产生任何可见窗口（不再弹黑框）；
+#   2. 不再无条件 taskkill /IM cloudflared，避免杀掉刚拉起的隧道；
+#   3. 单实例互斥，避免多个看门狗互相抢隧道；
+#   4. 直接以隐藏方式拉起 cloudflared，不再经过会开窗的 start /min cmd。
+# 原版已备份为 tunnel-watchdog.ps1.bak-20261120
+# ============================================================
+
+param([int]$IntervalSeconds = 30)
+
+$ErrorActionPreference = 'Stop'
+
+$ScriptDir = $PSScriptRoot
+$Root      = Split-Path -Parent $ScriptDir
+$Cf        = 'D:\tools\cloudflared.exe'
+$Apply     = Join-Path $ScriptDir 'apply-tunnel-url.ps1'
+$EnvFile   = Join-Path $Root 'server\.env'
+$Storage   = Join-Path $Root 'server\storage\storage-config.json'
+$Target    = 'http://localhost:4000'
+
+$TempDir  = $env:TEMP
+$LogFile  = Join-Path $TempDir 'miaoshou-image-tunnel.log'         # cloudflared stderr
+$OutFile  = Join-Path $TempDir 'miaoshou-image-tunnel.out.log'     # cloudflared stdout
+$PidFile  = Join-Path $TempDir 'miaoshou-image-tunnel.pid'
+$UrlFile  = Join-Path $TempDir 'miaoshou-image-tunnel.url'
+$RunLog   = Join-Path $TempDir 'miaoshou-image-tunnel-watchdog.log'
+$ApplyOut = Join-Path $TempDir 'miaoshou-image-tunnel-apply.out.log'
+$ApplyErr = Join-Path $TempDir 'miaoshou-image-tunnel-apply.err.log'
+$PSExe    = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+function Write-Log {
+  param([string]$Message)
+  $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+  try { Add-Content -LiteralPath $RunLog -Value "[$stamp] $Message" -Encoding UTF8 } catch { }
+}
+
+function Get-TunnelProcess {
+  Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -match 'localhost:4000' }
+}
+
+function Get-UrlFromLog {
+  if (-not (Test-Path $LogFile)) { return $null }
+  $hit = Select-String -Path $LogFile -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if (-not $hit) { return $null }
+  return [regex]::Match($hit.Line, 'https://[a-z0-9-]+\.trycloudflare\.com').Value
+}
+
+function Get-EnvUrl {
+  if (-not (Test-Path $EnvFile)) { return $null }
+  $line = Select-String -Path $EnvFile -Pattern '(?m)^UPLOAD_PUBLIC_BASE_URL=(.*)$' -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if (-not $line) { return $null }
+  return $line.Matches[0].Groups[1].Value.Trim()
+}
+
+function Start-Tunnel {
+  # 只清理本任务自己的那条隧道（localhost:4000），不会误伤其他 cloudflared
+  $old = @(Get-TunnelProcess)
+  foreach ($p in $old) {
+    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch { }
+  }
+  if ($old.Count -gt 0) { Start-Sleep -Milliseconds 600 }
+
+  Remove-Item -LiteralPath $LogFile -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $OutFile -ErrorAction SilentlyContinue
+
+  $proc = Start-Process -FilePath $Cf `
+    -ArgumentList 'tunnel', '--url', $Target, '--no-autoupdate' `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $OutFile `
+    -RedirectStandardError $LogFile `
+    -PassThru
+
+  Set-Content -LiteralPath $PidFile -Value $proc.Id -Encoding ASCII
+  Write-Log "已启动 cloudflared（PID $($proc.Id)）"
+  return $proc
+}
+
+function Update-TunnelUrl {
+  $p = Start-Process -FilePath $PSExe `
+    -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $Apply, `
+                   '-LogPath', $LogFile, '-EnvPath', $EnvFile, '-StorageConfigPath', $Storage, '-TimeoutSeconds', '45' `
+    -WindowStyle Hidden -Wait -PassThru `
+    -RedirectStandardOutput $ApplyOut -RedirectStandardError $ApplyErr
+
+  if ($p.ExitCode -ne 0) {
+    Write-Log "回写公网地址失败（exit $($p.ExitCode)），详见 $ApplyOut"
+    return $false
+  }
+  $url = Get-UrlFromLog
+  if ($url) {
+    Set-Content -LiteralPath $UrlFile -Value $url -Encoding ASCII
+    Write-Log "图片公网地址：$url"
+    return $true
+  }
+  return $false
+}
+
+# ---- 单实例互斥：防止多个看门狗同时跑、互相抢隧道 ----
+$mutex = New-Object System.Threading.Mutex($false, 'Global\TemuQuickTunnelWatchdog')
+if (-not $mutex.WaitOne(0)) { exit 0 }
+
+# ---- 日志轮转（超过 512KB 只留最后 300 行）----
+try {
+  if ((Test-Path $RunLog) -and ((Get-Item $RunLog).Length -gt 512KB)) {
+    $tail = Get-Content -LiteralPath $RunLog -Tail 300
+    Set-Content -LiteralPath $RunLog -Value $tail -Encoding UTF8
+  }
+} catch { }
+
+if (-not (Test-Path $Cf))    { Write-Log "找不到 cloudflared：$Cf"; exit 1 }
+if (-not (Test-Path $Apply)) { Write-Log "找不到 $Apply"; exit 1 }
+
+Write-Log "看门狗已启动（隐藏窗口 / 单实例 / 检查间隔 ${IntervalSeconds}s）"
+
+while ($true) {
+  try {
+    $procs = @(Get-TunnelProcess)
+
+    if ($procs.Count -eq 0) {
+      Write-Log '隧道未运行，重新拉起'
+      Start-Tunnel | Out-Null
+      if (-not (Update-TunnelUrl)) { Write-Log '本次未拿到公网地址，下一轮重试' }
+    }
+    else {
+      $envUrl = Get-EnvUrl
+      $logUrl = Get-UrlFromLog
+      if ($logUrl -and ($envUrl -ne $logUrl)) {
+        Write-Log "配置地址（$envUrl）与当前隧道（$logUrl）不一致，重新回写"
+        Update-TunnelUrl | Out-Null
+      }
+      if ((-not (Test-Path $UrlFile)) -and $logUrl) {
+        Set-Content -LiteralPath $UrlFile -Value $logUrl -Encoding ASCII
+      }
+    }
+  }
+  catch {
+    Write-Log "循环异常：$($_.Exception.Message)"
+  }
+
+  Start-Sleep -Seconds $IntervalSeconds
+}

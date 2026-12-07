@@ -3,3 +3,25 @@
 
 # Local Python virtual environments
 /chroma-server/.venv/
+
+# 本地环境变量：含数据库密码、JWT/渠道密钥、妙手与 AI 凭据，禁止提交
+server/.env
+deploy/.env
+
+# 运行期存储配置：启用 OSS 后会写入 AccessKey，属敏感信息
+server/storage/
+
+# 本地临时产物与构建日志
+.tmp/
+deploy/build.log
+# publish.ps1 记录的本地发布状态（含内网 IP，不进仓库）
+.publish-state.json
+
+# 第三方官方插件解包产物（体积大、非本项目源码，不入库）
+browser-extension/miaoshou-official/
+
+# 模板升级前的本地备份快照
+server/scripts/backups/
+
+# 本地构建产物
+deploy/dist/

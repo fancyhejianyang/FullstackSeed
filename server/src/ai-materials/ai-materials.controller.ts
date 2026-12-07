@@ -100,6 +100,13 @@ export class AiMaterialsController {
     return this.service.update(id, dto, userId, referenceImage);
   }
 
+  /** 手动触发过期生成图清理；平时由服务内定时器每小时自动执行 */
+  @Post('purge-expired')
+  @RequirePermissions('AiMaterial.delete')
+  purgeExpired(@Body() body?: { retentionDays?: number }) {
+    return this.service.sweepExpired(body?.retentionDays);
+  }
+
   @Delete(':id')
   @RequirePermissions('AiMaterial.delete')
   remove(

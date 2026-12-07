@@ -6,6 +6,7 @@ export type AiMaterialStyleKey =
   | "watercolor"
   | "flatIllustration"
   | "cinematic"
+  | "warmEcomPoster"
   | "custom";
 export type AiMaterialGenerationMode =
   | "textToImage"

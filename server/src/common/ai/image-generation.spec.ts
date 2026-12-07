@@ -1,7 +1,7 @@
 import { generationResult, imageGenerationRequest } from './image-generation';
 
 describe('图片生成协议', () => {
-  it('DashScope 图生图把参考图放在文本前并开启提示词扩写', () => {
+  it('DashScope 图生图把参考图放在文本前、开启扩写，并固定 1024×1024', () => {
     expect(
       imageGenerationRequest(
         'qwen-image-3.0-pro',
@@ -22,7 +22,7 @@ describe('图片生成协议', () => {
           },
         ],
       },
-      parameters: { n: 1, prompt_extend: true },
+      parameters: { n: 1, size: '1024*1024', prompt_extend: true },
     });
   });
 
@@ -34,7 +34,7 @@ describe('图片生成协议', () => {
       input: {
         messages: [{ role: 'user', content: [{ text: '生成图片' }] }],
       },
-      parameters: { n: 1 },
+      parameters: { n: 1, size: '1024*1024' },
     });
     expect(() =>
       imageGenerationRequest(

@@ -11,6 +11,7 @@ import {
   isPublicImageAddress,
   readMediaJson,
 } from './agent-image-utils';
+import { IMAGE_GENERATION_SIZE } from '../common/ai/image-generation';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=',
@@ -202,7 +203,7 @@ describe('Agent private media boundaries and provider protocols', () => {
     expect(jsonBody(fetchMock.mock.calls[0][1]?.body)).toEqual({
       model: 'chosen-image',
       input: { messages: [{ role: 'user', content: [{ text: '生成海报' }] }] },
-      parameters: { n: 1 },
+      parameters: { n: 1, size: IMAGE_GENERATION_SIZE },
     });
     expect(
       generationResult(

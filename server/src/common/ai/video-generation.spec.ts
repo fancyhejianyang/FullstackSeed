@@ -6,10 +6,30 @@ import {
 } from './video-generation';
 
 describe('video generation protocol', () => {
-  it('为图生视频注入首帧和固定视频参数', () => {
+  it('为图生视频注入首帧和固定视频参数（wan2.6 走 img_url）', () => {
     expect(
       videoGenerationRequest({
         model: 'wan2.6-i2v',
+        prompt: '镜头向前推进',
+        generationMode: 'imageToVideo',
+        referenceImageDataUrl: 'data:image/png;base64,AAAA',
+        resolution: '720P',
+        ratio: '16:9',
+        duration: 5,
+      }),
+    ).toMatchObject({
+      input: {
+        prompt: '镜头向前推进',
+        img_url: 'data:image/png;base64,AAAA',
+      },
+      parameters: { resolution: '720P', ratio: '16:9', duration: 5 },
+    });
+  });
+
+  it('为图生视频注入首帧和固定视频参数（wan2.7+ 走 media 数组）', () => {
+    expect(
+      videoGenerationRequest({
+        model: 'wan2.7-i2v',
         prompt: '镜头向前推进',
         generationMode: 'imageToVideo',
         referenceImageDataUrl: 'data:image/png;base64,AAAA',

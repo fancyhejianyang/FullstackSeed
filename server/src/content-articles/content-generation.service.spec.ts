@@ -11,7 +11,7 @@ import { ContentGenerationService } from './content-generation.service';
 import { ContentArticle } from './entities/content-article.entity';
 import { ContentGenerationTask } from './entities/content-generation-task.entity';
 import { ContentArticlesController } from './content-articles.controller';
-import { AddContentGenerationTasks1792371600000 } from '../migrations/1792371600000-AddContentGenerationTasks';
+import { AddContentGenerationTasks1792371600000 } from '../migrations/archive/1792371600000-AddContentGenerationTasks';
 
 function setup(timeoutSeconds?: string | number) {
   const article = {

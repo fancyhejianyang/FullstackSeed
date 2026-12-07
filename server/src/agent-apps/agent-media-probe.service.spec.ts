@@ -10,6 +10,7 @@ import {
 } from './agent-media-probe';
 import { ProbeAgentMediaModelDto } from './dto/agent-app.dto';
 import { imageMime } from './agent-image-utils';
+import { IMAGE_GENERATION_SIZE } from '../common/ai/image-generation';
 
 const user: AuthUser = {
   userId: 7,
@@ -280,7 +281,7 @@ describe('Agent media selection probes', () => {
           },
         ],
       },
-      parameters: { n: 1 },
+      parameters: { n: 1, size: IMAGE_GENERATION_SIZE },
     });
   });
 

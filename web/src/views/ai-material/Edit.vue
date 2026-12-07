@@ -62,6 +62,7 @@ const styleOptions = [
   { label: "水彩", value: "watercolor" },
   { label: "扁平插画", value: "flatIllustration" },
   { label: "电影质感", value: "cinematic" },
+  { label: "暖调电商海报", value: "warmEcomPoster" },
   { label: "自定义风格", value: "custom" },
 ];
 const availableConfigs = computed(() =>

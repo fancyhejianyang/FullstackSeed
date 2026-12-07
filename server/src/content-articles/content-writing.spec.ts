@@ -3,7 +3,7 @@ import {
   parseContentWritingResponse,
 } from './content-writing';
 import type { ContentGenerationSnapshot } from './entities/content-generation-task.entity';
-import { AddContentEditorNotes1792378800000 } from '../migrations/1792378800000-AddContentEditorNotes';
+import { AddContentEditorNotes1792378800000 } from '../migrations/archive/1792378800000-AddContentEditorNotes';
 
 describe('文章成稿协议', () => {
   const snapshot = {

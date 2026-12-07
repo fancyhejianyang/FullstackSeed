@@ -19,6 +19,7 @@ const styleLabels: Record<string, string> = {
   watercolor: "水彩",
   flatIllustration: "扁平插画",
   cinematic: "电影质感",
+  warmEcomPoster: "暖调电商海报",
   custom: "自定义风格",
 };
 const statusLabels: Record<string, string> = {

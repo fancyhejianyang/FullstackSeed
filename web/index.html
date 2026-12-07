@@ -2,6 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      1688 图床（alicdn）按 Referer 做防盗链：带着 http://127.0.0.1:5173 这类地址请求会返回 403，
+      页面里的商品图就全部显示「加载失败」。same-origin 让跨域图片请求不带 Referer，
+      同源的接口请求仍照常携带，后端依赖 Referer 的逻辑不受影响。
+    -->
+    <meta name="referrer" content="same-origin" />
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>FullstackSeed</title>

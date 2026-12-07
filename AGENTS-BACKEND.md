@@ -29,7 +29,40 @@ demo 覆盖的能力：
 - `src/menus/` — 菜单模块（`/menus/mine` 按权限返回菜单树 + `SEED_MENUS`）
 - `src/demo/` — **CRUD demo**（新模块参考它）
 - `src/<module>/` — 业务模块（约定：`*.module.ts` / `*.controller.ts` / `*.service.ts` / `dto/` / `entities/`）
+- `src/common/idempotency/` — 写接口幂等（`@Idempotent(scope)` + `IdempotencyInterceptor`，靠 `Idempotency-Key` 头生效）
+- `src/common/runtime/` — 运行态存储与集群协作：`KeyValueStore`（内存/Redis 双实现、Redis 故障自动降级）、
+  `runScheduledTick`（定时任务集群租约）、`waitForUpstreamSlot`（上游调用排队），配置 `REDIS_URL` 即切 Redis
+- `src/migrations/` — TypeORM 迁移（`InitialSchema` 基线 + 增量；历史迁移归档在 `migrations/archive/`）
+- `src/channels/miaoshou/temu/` — 妙手 Temu 全托链路的子模块（见下）
 - `.env` / `.env.example` — 环境变量
+
+### 妙手 Temu 全托：`channels/miaoshou/temu/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `miaoshou-category.service.ts` | 类目树缓存/检索、AI 选类目、类目属性规则缓存 |
+| `miaoshou-origin.service.ts` | 产地字典与「中文省名 → 妙手地区 ID」换算 |
+| `miaoshou-publish.service.ts` | 发布与发布记录轮询 |
+| `miaoshou-source-normalizer.ts` | 1688/采集箱资料归一化（属性表、详情、规格、图片） |
+| `miaoshou-item-normalizer.ts` | 模型输出 → 妙手 `siteCollectItemInfo`（产地/属性/SKU/平台默认值） |
+| `temu-attribute-rules.ts` | 属性规则的**纯函数**：可见性、适用性、缺项整理 |
+| `temu-sku-normalizer.ts` | SKU 契约、单位换算、包装默认值 |
+| `temu-transform-prompt.ts` | AI 转换的指令正文与目标结构 |
+| `miaoshou-request.ts` | 限流退避、错误文本提取 |
+
+`MiaoshouTemuFullService` 只做编排（约 400 行）；新增逻辑请放进上面对应的文件，不要再往主服务堆。
+
+## 多实例与定时任务约定
+
+- 新增 `setInterval` 轮询一律用 `runScheduledTick(name, ttlMs, fn)`（`common/runtime/distributed-lease`）：
+  它用集群租约保证同一时刻只有一个实例在跑，单实例下行为不变。
+  `ttlMs` 必须大于单次执行的最长耗时，否则慢任务超时后会被另一个实例重复执行。
+- 已有 `SELECT ... FOR UPDATE` + `workerId` 抢占的 worker（AI 素材/内容生成/热点/提示词总结）不需要再加租约；
+  客服调度用的是 MySQL `GET_LOCK`，同理。
+- 多实例部署必须配置 `REDIS_URL`（compose 已内置 redis 容器），否则租约只在进程内有效。
+- 调用外部有配额限制的接口（如妙手约 1 次/秒）用 `waitForUpstreamSlot(name, intervalMs)` 排队，
+  不要只在自己进程里 sleep。
+- 新增写接口（创建/发布/提交类）时评估是否加 `@Idempotent('scope')`：前端超时重试和用户连点都会造成重复写入。
 
 ## 技术栈
 
@@ -37,7 +70,7 @@ demo 覆盖的能力：
 | --- | --- |
 | 框架 | NestJS 11 |
 | 语言 | TypeScript（严格模式） |
-| ORM | TypeORM（`synchronize` 按 `NODE_ENV` 甄别） |
+| ORM | TypeORM（`synchronize` 已全局关闭，表结构只由迁移管理） |
 | 数据库 | MySQL（mysql2） |
 | 配置 | @nestjs/config + Joi 校验 |
 | 鉴权 | JWT（`JWT_SECRET` / `JWT_EXPIRES_IN`） |
@@ -58,6 +91,7 @@ demo 覆盖的能力：
 - 生成迁移：`npm run migration:generate -- src/migrations/<Name>`
 - 执行迁移：`npm run migration:run`
 - 回滚迁移：`npm run migration:revert`
+- 既有库登记基线：`npm run migration:baseline`（先 `-- --dry-run` 看计划）
 - Swagger：`/docs`
 
 ## 编码/改动后检查项
@@ -120,9 +154,36 @@ demo 覆盖的能力：
 ## 后端易踩坑
 
 - **seed 幂等只补不更新**：已有权限/菜单记录不会被 seed 覆盖；如需修正字段，改 DB 或走管理页
-- **synchronize**：开发期自动 `ALTER TABLE`；改实体列后**必须重启**
+- **表结构只走迁移（硬规则）**：`synchronize` 已关闭（含开发环境）。**改实体字段后必须生成迁移**：`npm run migration:generate -- src/migrations/<Name>`，并与实体改动一起提交。开发环境启动会自动应用未执行迁移（`migrationsRun`），生产由容器启动命令应用
+- **数据库迁移**：`src/migrations/1788000000000-InitialSchema.ts` 是唯一基线，`archive/` 里是已被基线取代、无法在空库重放的历史迁移（glob 不递归，不会被执行）。新库直接 `migration:run`；既有的 synchronize 库先 `migration:baseline` 再 `migration:run`。改动表结构一律新增迁移，不要改基线
 - **权限动作命名**：严禁用 `view/edit`（旧值），一律 `read/update`
 - **菜单权限归属**：业务菜单 seed 必须显式配置 `permissionCode:'Module.read'`，避免权限点与菜单归属不清晰
 - **不要在 controller 里写业务**：所有查询组装/事务/领域校验放到 service
 - **软删除**：走 `softDelete`（`BaseEntity` 已提供 `deletedAt`），不要 `remove` 硬删
 - **不要复制草稿发布模型**：新增模块从 demo 复制后保留 `isActive` 即可；历史迁移可读取旧字段完成一次性转换，但新实体、DTO、接口、菜单和测试不得继续暴露“草稿/发布”生命周期。
+
+## 提交前检查（与 CI 一致）
+
+`.github/workflows/ci.yml` 在 `main` 与 PR 上执行，本地提交前至少跑一遍同样的命令：
+
+```bash
+cd server && npm run build && npm test   # build 内含实体列校验
+cd web && npm run type-check && npm run build
+```
+
+前端 `npm run build` 比 `type-check` 更严格（`vue-tsc -b` 走项目引用），只跑 type-check 可能漏掉模板里的类型错误，两个都要过。
+
+## 写接口幂等
+
+会产生外部副作用的写接口（建品、发布、扣费类调用）应接入幂等：
+
+```ts
+@Post('xxx')
+@UseInterceptors(IdempotencyInterceptor)
+@Idempotent('业务域.动作', 600)   // 第二个参数是结果保留秒数
+handler() {}
+```
+
+前端用 `@/utils/idempotency` 的 `idempotencyKeyFor(scope, targetId)` 取键，
+请求成功后 `releaseIdempotencyKey`，这样「失败重试」不会重复执行、「成功后再点」是新的操作。
+不带 `Idempotency-Key` 的调用不启用幂等，存量脚本不受影响。

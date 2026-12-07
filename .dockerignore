@@ -1,0 +1,15 @@
+# 递归排除依赖与构建产物（只写 node_modules 不会匹配 server/node_modules）
+**/node_modules
+**/dist
+**/*.log
+**/__tests__
+**/coverage
+.git
+.gitignore
+.vscode
+.idea
+# 运行时数据目录（注意不要用 **/uploads，会误伤 server/src/uploads 源码）
+server/uploads
+server/storage
+server/logs
+deploy/build.log

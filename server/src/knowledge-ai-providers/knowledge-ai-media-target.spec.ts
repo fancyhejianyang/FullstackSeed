@@ -43,6 +43,13 @@ describe('Agent media targets', () => {
       apiPath: '/api/v1/services/aigc/video-generation/video-synthesis',
       taskApiPath: '/api/v1/tasks/{taskId}',
     };
+    const visionEndpoint = {
+      protocol: 'openaiChat',
+      executionMode: 'sync',
+      // 内置卡片就是带版本前缀的绝对路径，apiPath 会按绝对路径拼接
+      apiPath: '/compatible-mode/v1/chat/completions',
+      taskApiPath: '',
+    };
     const builder = new ModelEndpointsService({} as Repository<ModelEndpoint>);
     const endpoints = {
       resolve: jest.fn(
@@ -52,7 +59,9 @@ describe('Agent media targets', () => {
               ? imageEndpoint
               : model === 'wan' && functionType === 'textToVideo'
                 ? videoEndpoint
-                : null,
+                : model === 'vision' && functionType === 'vision'
+                  ? visionEndpoint
+                  : null,
           ),
       ),
       imageRoutes: jest.fn().mockResolvedValue([]),

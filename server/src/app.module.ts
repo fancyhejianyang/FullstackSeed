@@ -15,10 +15,12 @@ import { RolesModule } from './roles/roles.module';
 import { PermissionsModule } from './permissions/permissions.module';
 import { MenusModule } from './menus/menus.module';
 import { ModuleModelsModule } from './module-models/module-models.module';
+import { ChannelsModule } from './channels/channels.module';
 import { LogRecordsModule } from './log-records/log-records.module';
 import { DataImportModule } from './data-import/data-import.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { StorageConfigModule } from './storage-config/storage-config.module';
+import { PublicConfigModule } from './public-config/public-config.module';
 import { KnowledgeAiProvidersModule } from './knowledge-ai-providers/knowledge-ai-providers.module';
 import { KnowledgeAiChatModule } from './knowledge-ai-chat/knowledge-ai-chat.module';
 import { CustomerServiceModule } from './customer-service/customer-service.module';
@@ -45,10 +47,16 @@ import { ComfyUiModule } from './comfyui/comfyui.module';
 import { VisualPromptTemplatesModule } from './visual-prompt-templates/visual-prompt-templates.module';
 import { HotTopicsModule } from './hot-topics/hot-topics.module';
 import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
+import { IdempotencyModule } from './common/idempotency/idempotency.module';
+import { RuntimeModule } from './common/runtime/runtime.module';
 
 @Module({
   imports: [
     ModelEndpointsModule,
+    // 写接口幂等（全局可用，@Idempotent + IdempotencyInterceptor）
+    IdempotencyModule,
+    // 运行态存储（租约/短缓存）：配了 REDIS_URL 自动走 Redis，否则进程内
+    RuntimeModule,
     // 配置模块（全局），含 env 校验
     ConfigModule.forRoot({
       isGlobal: true,
@@ -82,6 +90,13 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
         CHROMA_TENANT: Joi.string().allow('').default('default_tenant'),
         CHROMA_DATABASE: Joi.string().allow('').default('default_database'),
         CHROMA_TOKEN: Joi.string().allow('').default(''),
+        REDIS_URL: Joi.string().allow('').default(''),
+        MIAOSHOU_APP_KEY: Joi.string().allow('').default(''),
+        // 妙手账号约 1 次/秒：小于该间隔的调用会在运行态存储里排队（多实例共享）；0 关闭
+        MIAOSHOU_MIN_INTERVAL_MS: Joi.number().integer().min(0).max(60000).default(1200),
+        // 撞 429 后客户端自动重试的次数（只重试限流；超时/网络错误不重试，避免重复建品）
+        MIAOSHOU_MAX_RETRIES: Joi.number().integer().min(0).max(5).default(2),
+        MIAOSHOU_APP_SECRET: Joi.string().allow('').default(''),
         ADMIN_PASSWORD: Joi.when('NODE_ENV', {
           is: 'production',
           then: Joi.string().min(8).required(),
@@ -123,7 +138,13 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
           password,
           database,
           entities: [__dirname + '/**/*.entity{.ts,.js}'],
-          synchronize: !isProduction, // 生产环境关闭，避免误改表结构
+          // 表结构只由迁移管理：显式关闭自动同步，避免「改实体就悄悄 ALTER 表」
+          // 导致开发库/生产库结构漂移、迁移基线失效。
+          synchronize: false,
+          migrations: [__dirname + '/migrations/!(*.spec){.ts,.js}'],
+          // 开发环境自动应用未执行迁移，改完实体生成迁移后重启即可生效；
+          // 生产由部署步骤显式执行（见 deploy/Dockerfile.server 的启动命令）。
+          migrationsRun: !isProduction,
           driver: require('mysql2'),
           connectorPackage: 'mysql2',
         };
@@ -138,6 +159,7 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
     LogRecordsModule,
     DataImportModule,
     StorageConfigModule,
+    PublicConfigModule,
     UploadsModule,
     KnowledgeAiProvidersModule,
     AiFeatureConfigsModule,
@@ -166,6 +188,7 @@ import { ModelEndpointsModule } from './model-endpoints/model-endpoints.module';
     KnowledgeBasesModule,
     DemoModule,
     ContentArticlesModule,
+    ChannelsModule,
   ],
   controllers: [AppController],
   providers: [

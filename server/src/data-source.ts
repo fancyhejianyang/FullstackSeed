@@ -34,8 +34,9 @@ const dataSource = new DataSource({
   password: process.env.DB_PASS || '',
   database: process.env.DB_NAME || 'fullstack_seed',
   entities: [__dirname + '/**/*.entity{.ts,.js}'],
-  // 迁移目录内同时保留 Jest 规格测试；使用 extglob 明确排除 *.spec，
-  // 避免 TypeORM CLI 将测试文件当作迁移加载并触发 `describe is not defined`。
+  // 历史迁移已归档到 migrations/archive（无法在空库重放），
+  // 现行迁移以 1788000000000-InitialSchema 为基线；glob 不递归，归档目录不会被加载。
+  // 仍用 extglob 排除 *.spec，避免 TypeORM CLI 把测试文件当迁移加载并触发 `describe is not defined`。
   migrations: [__dirname + '/migrations/!(*.spec){.ts,.js}'],
   synchronize: false,
 });
