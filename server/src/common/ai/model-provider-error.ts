@@ -21,6 +21,10 @@ export function modelBillingErrorMessage(value: unknown): string | null {
         text.includes(MODEL_ACCOUNT_ARREARS_MESSAGE) ||
         /access to model denied\.\s*please make sure you are eligible for using the model\b/i.test(
           text,
+        ) ||
+        // 阿里云百炼欠费：{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}
+        /\bArrearage\b|account\s+(?:is\s+)?in\s+good\s+standing|insufficient[_\s-]*balance|余额不足/i.test(
+          text,
         )
       )
         return MODEL_ACCOUNT_ARREARS_MESSAGE;

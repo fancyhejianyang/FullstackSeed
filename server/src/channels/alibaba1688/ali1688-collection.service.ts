@@ -207,6 +207,10 @@ export class Ali1688CollectionService implements OnModuleInit, OnModuleDestroy {
     raw.skuAttrs = richer('skuAttrs');
     raw.skuGroups = richer('skuGroups');
     raw.description = richer('description');
+    // 三围与诊断是「本次采集的事实」：新一次没采到就是没有，不能沿用上一次的值。
+    // 否则插件修好误抓（曾把页面上的重量上限 99999 当毛重）后，旧脏值会一直留在记录里。
+    raw.packageInfo = incomingRaw.packageInfo;
+    raw.diagnostics = incomingRaw.diagnostics;
     // 详情页采集比列表卡片信息量大，任何一方采到 detail 都以 detail 记
     if (beforeRaw.captureMode === 'detail' || incomingRaw.captureMode === 'detail') raw.captureMode = 'detail';
     if (!raw.client && beforeRaw.client) raw.client = beforeRaw.client;

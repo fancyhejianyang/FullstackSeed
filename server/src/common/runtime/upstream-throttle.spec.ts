@@ -1,5 +1,6 @@
 import { MemoryKeyValueStore } from './key-value.store';
 import {
+  inspectUpstreamThrottle,
   reserveUpstreamSlot,
   resetUpstreamThrottle,
   waitForUpstreamSlot,
@@ -94,5 +95,61 @@ describe('waitForUpstreamSlot', () => {
     const started = Date.now();
     await waitForUpstreamSlot('off', 0, { store });
     expect(Date.now() - started).toBeLessThan(20);
+  });
+});
+
+describe('inspectUpstreamThrottle', () => {
+  it('没人排队时等待为 0', async () => {
+    const store = newStore();
+    const snapshot = await inspectUpstreamThrottle('miaoshou', 1000, { store, now: () => 1_000_000 });
+    expect(snapshot).toEqual({ intervalMs: 1000, nextAt: 0, waitMs: 0, queueAhead: 0 });
+  });
+
+  it('按已预约的时间片折算还要等多久、前面几个', async () => {
+    const store = newStore();
+    const now = () => 1_000_000;
+    // 第 1 个立刻发（占 1000000），第 2 个等 1000，第 3 个等 2000，队尾落在 1002000
+    await reserveUpstreamSlot('miaoshou', 1000, { store, now });
+    await reserveUpstreamSlot('miaoshou', 1000, { store, now });
+    await reserveUpstreamSlot('miaoshou', 1000, { store, now });
+
+    const snapshot = await inspectUpstreamThrottle('miaoshou', 1000, { store, now });
+    // 新请求排在队尾之后一格，所以等 2000 + 1000
+    expect(snapshot.nextAt).toBe(1_002_000);
+    expect(snapshot.waitMs).toBe(3000);
+    // 前面有 3 个：正在用队尾的那个 + 队尾之前的两格
+    expect(snapshot.queueAhead).toBe(3);
+    // 等待时间与“前面几个 × 间隔”一致，前端两个数不会自相矛盾
+    expect(snapshot.waitMs).toBe(snapshot.queueAhead * 1000);
+  });
+
+  it('查询本身不占号，连续查多次结果不变', async () => {
+    const store = newStore();
+    let now = 1_000_000;
+    const options = { store, now: () => now };
+    await reserveUpstreamSlot('miaoshou', 1000, options);
+    await reserveUpstreamSlot('miaoshou', 1000, options);
+    now += 500;
+    const first = await inspectUpstreamThrottle('miaoshou', 1000, options);
+    const second = await inspectUpstreamThrottle('miaoshou', 1000, options);
+    expect(second).toEqual(first);
+    // 查完再排，仍然接在队尾之后（1001000 + 1000 - 1000500），没有被查询“吃掉”名额
+    expect(await reserveUpstreamSlot('miaoshou', 1000, options)).toBe(1500);
+  });
+
+  it('排号过期后视为空闲', async () => {
+    const store = newStore();
+    let now = 1_000_000;
+    await reserveUpstreamSlot('miaoshou', 1000, { store, now: () => now });
+    now += 10_000;
+    const snapshot = await inspectUpstreamThrottle('miaoshou', 1000, { store, now: () => now });
+    expect(snapshot.waitMs).toBe(0);
+    expect(snapshot.queueAhead).toBe(0);
+  });
+
+  it('interval <= 0 时直接返回零值，不读存储', async () => {
+    const store = newStore();
+    const snapshot = await inspectUpstreamThrottle('miaoshou', 0, { store });
+    expect(snapshot).toEqual({ intervalMs: 0, nextAt: 0, waitMs: 0, queueAhead: 0 });
   });
 });

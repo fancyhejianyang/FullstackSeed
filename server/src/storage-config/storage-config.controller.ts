@@ -17,7 +17,12 @@ export class StorageConfigController {
   @RequirePermissions('StorageConfig.read')
   @ApiOperation({ summary: '获取 OSS/CDN 存储配置' })
   async getConfig() {
-    return publicStorageConfig(await this.storageConfigService.getConfig());
+    const config = await this.storageConfigService.getConfig();
+    return {
+      ...publicStorageConfig(config),
+      // env：来自 .env（部署参数，优先）；file：来自 storage-config.json；none：都没配
+      publicBaseUrlSource: await this.storageConfigService.getPublicBaseUrlSource(),
+    };
   }
 
   @Put()

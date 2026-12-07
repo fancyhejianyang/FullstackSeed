@@ -227,3 +227,61 @@ describe('MiaoshouItemNormalizer 属性与 SKU', () => {
     expect(result.attributes).toEqual(raw);
   });
 });
+
+/** 必填枚举属性：模型按"择最贴近值"填了值、并标成估算，这里只做留痕与摘缺项 */
+const RULES_WITH_STYLE = {
+  data: {
+    productAttributeRules: [
+      {
+        pid: 101,
+        name: '风格',
+        required: true,
+        values: [{ vid: 1011, name: '现代' }],
+      },
+    ],
+    saleAttributeRules: [],
+  },
+};
+
+describe('MiaoshouItemNormalizer 估算值', () => {
+  it('估算出来的属性不再算缺项，并在 estimatedFields 留痕', async () => {
+    const result = await build().normalize(
+      {
+        attributes: [{ pid: 101, vid: 1011, name: '风格', value: '现代' }],
+        // 模型把"估算了"的字段同时列进缺项，也要被摘掉
+        missingFields: ['attributes.风格'],
+        estimatedFields: ['attributes.风格'],
+      },
+      { ...baseContext, categoryRules: RULES_WITH_STYLE },
+    );
+
+    expect(result.missingFields).not.toContain('attributes.风格');
+    expect(result.estimatedFields).toEqual(['attributes.风格']);
+  });
+
+  it('估算标记但实际没写值的属性，仍然留在缺项里', async () => {
+    const result = await build().normalize(
+      { estimatedFields: ['attributes.风格'] },
+      { ...baseContext, categoryRules: RULES_WITH_STYLE },
+    );
+
+    expect(result.estimatedFields).toEqual([]);
+    expect(result.missingFields).toContain('attributes.风格');
+  });
+
+  it('SKU 尺寸估算落地后不再算缺项并留痕', async () => {
+    const result = await build().normalize(
+      {
+        skuMap: { '0:1': { itemNum: 'A', length: '40', width: '30', height: '12', weight: '500', price: 0 } },
+        missingFields: ['skuMap.0:1.length'],
+        estimatedFields: ['skuMap.0:1.length', 'skuMap.0:1.weight'],
+      },
+      baseContext,
+    );
+
+    expect(result.missingFields).not.toContain('skuMap.0:1.length');
+    expect(result.estimatedFields).toEqual(
+      expect.arrayContaining(['skuMap.0:1.length', 'skuMap.0:1.weight']),
+    );
+  });
+});

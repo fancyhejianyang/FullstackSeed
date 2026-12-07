@@ -215,13 +215,18 @@ export class TemuSkuNormalizer {
           if (!parent) continue;
           const current = chosen.get(parent.pid);
           if (current && Number(current.vid) === parentVid) continue;
+          // 父属性已经有取值、且这个取值也满足本条依赖时保留不动。
+          // 依赖列表里常常同时允许"涤纶"和"超细纤维"，无脑取第一个会把资料里写明的材质改掉。
+          if (current && info.parentVids.includes(Number(current.vid))) continue;
           chosen.set(parent.pid, {
             pid: parent.pid,
             vid: parentVid,
             name: parent.ruleName,
             value: parent.valueName,
           });
-          added.push(`attributes.${parent.ruleName}`);
+          // 同一父属性被多个子属性同时依赖时只记一次，否则「模板兜底」会显示成"内衬材质 ×20"
+          const marker = `attributes.${parent.ruleName}`;
+          if (!added.includes(marker)) added.push(marker);
           changed = true;
         }
       }
@@ -236,8 +241,9 @@ export class TemuSkuNormalizer {
    * 1. `saleAttributes[].values[].skuKey` 必填，格式是 `${parentSpecId}:${序号}`；
    * 2. `skuMap` 的键必须等于对应的 skuKey，否则报「商品规格名称不能为空」；
    * 3. 每个 SKU 还要带一组整数枚举，缺一个就报「请设置SKU分类…」：
-   *    skuClassification（1=单品，2=同款多件装）、numberOfPieces + pieceUnitCode（单品件数与单位）、
-   *    numberOfPiecesNew + pieceNewUnitCode（共计内含，单位编码 1 有效、15 会被拒）；
+   *    skuClassification（1=单品，2=同款多件装，3=混合套装）、numberOfPieces + pieceUnitCode
+   *    （单品件数与单位，单位只认 1=件 / 2=双 / 3=包，15 会报「单件单位不合法」）、
+   *    numberOfPiecesNew + pieceNewUnitCode（共计内含，单位编码只认 1=件，15 会被拒）；
    * 4. 轮播图至少 5 张，少于 5 张直接拒。
    *
    * 这里只做“必要的补全”：已经带了的值不动，缺的按单品默认填，并把补了什么返回给调用方留痕。
@@ -258,14 +264,25 @@ export class TemuSkuNormalizer {
     const added: string[] = [];
     for (const key of keys) {
       const row = { ...((skuMap[key] as Record<string, unknown>) ?? {}) };
-      if (row.skuClassification === undefined) {
+      // 枚举值可能来自旧结果/AI 输出（历史上默认填过 15），写入前统一纠正，
+      // 否则妙手 create 会直接报「单件单位不合法」。
+      const classification = Number(row.skuClassification);
+      if (![1, 2, 3].includes(classification)) {
         row.skuClassification = 1;
         if (!added.includes('skuClassification')) added.push('skuClassification');
       }
-      if (row.numberOfPieces === undefined) row.numberOfPieces = 1;
-      if (row.pieceUnitCode === undefined) row.pieceUnitCode = 15;
-      if (row.numberOfPiecesNew === undefined) row.numberOfPiecesNew = 1;
-      if (row.pieceNewUnitCode === undefined) row.pieceNewUnitCode = 1;
+      const pieces = Number(row.numberOfPieces);
+      if (!Number.isInteger(pieces) || pieces < 1) row.numberOfPieces = 1;
+      const unitCode = Number(row.pieceUnitCode);
+      // 妙手 skuPieceUnitCodeList：1=件、2=双、3=包
+      if (![1, 2, 3].includes(unitCode)) {
+        row.pieceUnitCode = 1;
+        if (!added.includes('pieceUnitCode')) added.push('pieceUnitCode');
+      }
+      const piecesNew = Number(row.numberOfPiecesNew);
+      if (!Number.isInteger(piecesNew) || piecesNew < 1) row.numberOfPiecesNew = 1;
+      // pieceNewUnitCodeList 只有 1=件
+      if (Number(row.pieceNewUnitCode) !== 1) row.pieceNewUnitCode = 1;
       filled[key] = row;
     }
 

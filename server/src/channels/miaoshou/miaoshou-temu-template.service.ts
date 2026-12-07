@@ -2,7 +2,10 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MiaoshouTemuTemplate } from './entities/miaoshou-temu-template.entity';
-import { BUILTIN_IMAGE_TEMPLATES } from './miaoshou-temu-builtin-templates';
+import { BUILTIN_IMAGE_TEMPLATES, buildTemuImageRule } from './miaoshou-temu-builtin-templates';
+import { normalizeAliases } from './miaoshou-template-keywords';
+import { build1688SuitePrompts } from './temu/temu-1688-suite-presets';
+import { ensureSixCarouselPrompts } from './temu/temu-carousel-presets';
 
 const DEFAULT_PRICING = {
   mode: 'formula',
@@ -31,14 +34,11 @@ const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
     originCountry: '中国大陆',
     originProvince: '广东省',
     titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
-    imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
+    imagePrompt: buildTemuImageRule('雕像摆件', '造型比例与表面涂装质感'),
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     groupName: '通用模板',
     boundCategories: [{ cid: '12140', name: '雕像摆件', path: '家居、厨房用品 > 家居装饰 > 家居装饰品 > 雕像摆件' }],
-    carouselPrompts: [
-      { ratio: '1:1', prompt: '白底或浅灰底的商品正面图，完整展示外形，光线均匀无投影' },
-      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
-    ],
+    carouselPrompts: build1688SuitePrompts('雕像摆件'),
   },
   {
     id: 'seed-pen-holder',
@@ -51,16 +51,17 @@ const SEED_TEMPLATES: Array<Partial<MiaoshouTemuTemplate>> = [
     originCountry: '中国大陆',
     originProvince: '广东省',
     titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
-    imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
+    imagePrompt: buildTemuImageRule('笔筒', '材质工艺与桌面收纳容量'),
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     groupName: '通用模板',
     boundCategories: [{ cid: '1014', name: '笔筒', path: '办公用品 > 日常办公用品 > 办公桌面用品 > 桌面用品整理组合 > 笔筒' }],
-    carouselPrompts: [
-      { ratio: '1:1', prompt: '白底商品图，正面 45 度角，展示容量与分隔结构' },
-      { ratio: '1:1', prompt: '办公桌面场景图，放几支笔体现用途，不出现其他品牌' },
-    ],
+    carouselPrompts: build1688SuitePrompts('笔筒'),
   },
-  ...BUILTIN_IMAGE_TEMPLATES,
+  ...BUILTIN_IMAGE_TEMPLATES.map((template) => ({
+    ...template,
+    // 新装库也按 1688 七槽出图，避免内置模板继续用旧的 6 张 Temu 口径
+    carouselPrompts: build1688SuitePrompts(template.categoryName || template.name || ''),
+  })),
 ];
 
 export interface TemuTemplateInput {
@@ -79,7 +80,9 @@ export interface TemuTemplateInput {
   manualNote?: string;
   groupName?: string;
   boundCategories?: Array<{ cid: string; name: string; path?: string }> | null;
-  carouselPrompts?: Array<{ ratio: string; prompt: string }> | null;
+  carouselPrompts?: Array<{ ratio: string; prompt: string; name?: string }> | null;
+  /** 匹配别名（中英同义词）：前端整表保存时要原样带回，否则编辑模板会把别名清空 */
+  aliases?: string[] | null;
   defaultPackage?: { length?: number; width?: number; height?: number; weight?: number } | null;
   pricing?: Record<string, unknown> | null;
   selectedPids?: number[] | null;
@@ -203,10 +206,16 @@ export class MiaoshouTemuTemplateService {
         : [],
       carouselPrompts: Array.isArray(input.carouselPrompts)
         ? input.carouselPrompts
-          .map((item) => ({ ratio: String(item?.ratio ?? '1:1'), prompt: String(item?.prompt ?? '') }))
+          .map((item) => ({
+            ratio: String(item?.ratio ?? '1:1'),
+            prompt: String(item?.prompt ?? '').trim(),
+            // 名字要存下来：前端页签（1-封面图…6-尺寸图）靠它显示，丢了就退回默认序号
+            ...(item?.name ? { name: String(item.name).slice(0, 20) } : {}),
+          }))
           .filter((item) => item.prompt)
           .slice(0, 20)
         : [],
+      aliases: normalizeAliases(...(Array.isArray(input.aliases) ? input.aliases : [])),
       pricing: input.pricing && typeof input.pricing === 'object' ? input.pricing : { ...DEFAULT_PRICING },
       defaultPackage: this.normalizePackage(input.defaultPackage),
       selectedPids: Array.isArray(input.selectedPids) ? input.selectedPids.map(Number).filter((pid) => Number.isFinite(pid) && pid > 0) : [],
@@ -238,7 +247,12 @@ export class MiaoshouTemuTemplateService {
       manualNote: row.manualNote ?? '',
       groupName: row.groupName || '通用模板',
       boundCategories: Array.isArray(row.boundCategories) ? row.boundCategories : [],
-      carouselPrompts: Array.isArray(row.carouselPrompts) ? row.carouselPrompts : [],
+      // 一套 = 7 张 1688 槽位 + 1 张项目尺寸图：老模板已有 6 条时原样保留，
+      // 空模板直接给 1688 预设；避免在读取时把用户的自定义提示词覆盖掉。
+      carouselPrompts: row.carouselPrompts?.length
+        ? ensureSixCarouselPrompts(row.carouselPrompts, row.categoryName || row.name)
+        : build1688SuitePrompts(row.categoryName || row.name),
+      aliases: Array.isArray(row.aliases) ? row.aliases : [],
       pricing: { ...DEFAULT_PRICING, ...(row.pricing ?? {}) },
       defaultPackage: this.normalizePackage(row.defaultPackage),
       selectedPids: row.selectedPids ?? [],

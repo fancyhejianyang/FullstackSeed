@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { MiaoshouOriginService, type OriginCountry } from './miaoshou-origin.service';
 import { TemuSkuNormalizer } from './temu-sku-normalizer';
 import {
+  alignMaterialAttribute,
   collectAttributes,
   reconcileMissingFields,
   sanitizeSaleAttributes,
@@ -28,6 +29,8 @@ export type ItemNormalizeContext = {
   } | null;
   /** 预取的产地字典，不传就自己拉（10 分钟缓存） */
   originCountries?: OriginCountry[];
+  /** 货源原文（标题/详情/属性表拼起来的文本）：用于把模型写错的材质纠正回原文口径 */
+  sourceText?: string;
 };
 
 /**
@@ -101,6 +104,11 @@ export class MiaoshouItemNormalizer {
       defaultedAttributeFields.push(...ensured.added);
     }
 
+    // 材质纠正要放在联动之后：材质往往不是模型直接给的，而是"面料类型"反推出来的父属性，
+    // 反推时取 parentVidList 里的第一个，未必是资料里写的那个。资料写"100% 涤纶"就以资料为准。
+    const material = alignMaterialAttribute(attributes, productRules, context.sourceText ?? '');
+    if (material.corrected) attributes.splice(0, attributes.length, ...material.attributes);
+
     const saleAttributes = sanitizeSaleAttributes(
       Array.isArray(source.saleAttributes)
         ? (source.saleAttributes as Record<string, unknown>[])
@@ -152,6 +160,37 @@ export class MiaoshouItemNormalizer {
       const value = row?.[hit[2]];
       if (value !== undefined && value !== null && String(value).trim() !== '')
         missing.delete(field);
+    }
+
+    // 估算项：枚举属性"择最贴近值"、包装尺寸重量"按同类商品估值"。
+    // 这类值不阻止写入，但必须留痕——只记真正落到输出里的，避免前台列一串没填的名字。
+    const filledAttrNames = new Set(
+      attributes
+        .filter((attribute) => String(attribute.value ?? '').trim() !== '')
+        .map((attribute) => String(attribute.name ?? '')),
+    );
+    const estimated: string[] = [];
+    for (const raw of Array.isArray(source.estimatedFields)
+      ? (source.estimatedFields as unknown[])
+      : []) {
+      const field = String(raw ?? '').trim();
+      if (!field) continue;
+      const name = field.replace(/^attributes\./, '');
+      if (filledAttrNames.has(name)) {
+        const canonical = `attributes.${name}`;
+        if (!estimated.includes(canonical)) estimated.push(canonical);
+        missing.delete(field);
+        missing.delete(canonical);
+        continue;
+      }
+      const hit = field.match(/^skuMap\.(.+)\.([A-Za-z]+)$/);
+      if (!hit) continue;
+      const row = normalizedSkuMap[hit[1]] as Record<string, unknown> | undefined;
+      const value = row?.[hit[2]];
+      if (value !== undefined && value !== null && String(value).trim() !== '') {
+        if (!estimated.includes(field)) estimated.push(field);
+        missing.delete(field);
+      }
     }
 
     const normalized: Record<string, unknown> = {
@@ -212,8 +251,9 @@ export class MiaoshouItemNormalizer {
       normalized.isBasePlate = '0';
       defaulted.push('isBasePlate');
     }
-    normalized.defaultedFields = defaulted;
+    normalized.defaultedFields = [...new Set(defaulted)];
     normalized.missingFields = [...missing];
+    normalized.estimatedFields = estimated;
     normalized.productOriginCountry = this.origins.normalizeCountry(
       normalized.productOriginCountry,
     );

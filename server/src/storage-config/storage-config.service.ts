@@ -55,25 +55,48 @@ export class StorageConfigService {
 
   constructor(private readonly configService: ConfigService) {}
 
+  /**
+   * 生效优先级：环境变量 > storage-config.json > 默认值。
+   *
+   * 之前是反过来的（文件覆盖环境变量），结果「改了 .env、重启了，地址还是旧的」——
+   * 文件只在后台保存过存储配置时才写入，写过一次就永久压住环境变量。
+   * 公网前缀属于部署参数，必须由 .env 掌管；OSS 凭据等其余字段仍在文件里维护。
+   */
   async getConfig(): Promise<StorageConfig> {
-    const config = this.getDefaultConfig();
+    const defaults = this.getDefaultConfig();
+    let merged = defaults;
     try {
       const content = await fs.readFile(this.configPath, 'utf8');
       const saved = JSON.parse(content) as Partial<StorageConfig>;
-      return this.normalizeConfig({ ...config, ...saved });
+      merged = this.normalizeConfig({ ...defaults, ...saved });
     } catch {
-      return config;
+      merged = defaults;
+    }
+    return this.applyEnvOverrides(merged);
+  }
+
+  /** 供接口与排障使用：当前 publicBaseUrl 到底来自哪里 */
+  async getPublicBaseUrlSource(): Promise<'env' | 'file' | 'none'> {
+    if (this.envPublicBaseUrl()) return 'env';
+    try {
+      const content = await fs.readFile(this.configPath, 'utf8');
+      const saved = JSON.parse(content) as Partial<StorageConfig>;
+      return this.trimUrl(saved.publicBaseUrl) ? 'file' : 'none';
+    } catch {
+      return 'none';
     }
   }
 
   async updateConfig(dto: UpdateStorageConfigDto): Promise<StorageConfig> {
     const current = await this.getConfig();
-    const next = this.normalizeConfig({
+    const merged = this.normalizeConfig({
       ...current,
       ...dto,
       ...mergeStorageCredentials(current, dto),
       updatedAt: new Date().toISOString(),
     });
+    // 环境变量存在时以它为准，文件里也落同一个值，避免两份数据长期不一致
+    const next = this.applyEnvOverrides(merged);
     await fs.mkdir(join(process.cwd(), 'storage'), { recursive: true });
     await fs.writeFile(this.configPath, JSON.stringify(next, null, 2), 'utf8');
     return next;
@@ -107,14 +130,31 @@ export class StorageConfigService {
     return !!this.resolveAliyunObjectKey(fileUrl, config);
   }
 
+  /**
+   * 把本站 `/uploads/...` 地址换成「当前公网前缀」。
+   *
+   * 生成图落盘时记的是当时的绝对地址，可能是已经失效的临时隧道域名（*.trycloudflare.com）。
+   * 妙手写入时要去公网抓这些图，域名一换就抓不到，所以写入前统一改成当前配置值。
+   * 非本站资源（妙手图床、Temu CDN）原样返回。
+   */
+  async toPublicUrls(fileUrls: string[]): Promise<string[]> {
+    if (!Array.isArray(fileUrls) || !fileUrls.length) return [];
+    const config = await this.getConfig();
+    const base = config.publicBaseUrl ? this.withProtocol(config.publicBaseUrl) : '';
+    return fileUrls.map((item) => {
+      const value = String(item ?? '').trim();
+      if (!value) return '';
+      const at = value.indexOf('/uploads/');
+      if (at < 0 || !base) return value;
+      return `${base.replace(/\/+$/, '')}${value.slice(at)}`;
+    });
+  }
+
   private getDefaultConfig(): StorageConfig {
     return {
       enabled: false,
       provider: 'local',
-      publicBaseUrl: this.configService.get<string>(
-        'UPLOAD_PUBLIC_BASE_URL',
-        '',
-      ),
+      publicBaseUrl: this.envPublicBaseUrl(),
       bucket: '',
       region: '',
       endpoint: '',
@@ -123,6 +163,19 @@ export class StorageConfigService {
       uploadDir: 'uploads',
       updatedAt: '',
     };
+  }
+
+  /** 部署参数，只从环境变量取；为空表示没有配置公网前缀 */
+  private envPublicBaseUrl() {
+    return this.trimUrl(
+      this.configService.get<string>('UPLOAD_PUBLIC_BASE_URL', ''),
+    );
+  }
+
+  private applyEnvOverrides(config: StorageConfig): StorageConfig {
+    const fromEnv = this.envPublicBaseUrl();
+    if (!fromEnv || config.publicBaseUrl === fromEnv) return config;
+    return { ...config, publicBaseUrl: fromEnv };
   }
 
   private normalizeConfig(config: StorageConfig): StorageConfig {

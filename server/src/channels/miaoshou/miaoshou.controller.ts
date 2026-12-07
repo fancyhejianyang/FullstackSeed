@@ -22,6 +22,10 @@ import {
 import { MiaoshouClientService } from './miaoshou-client.service';
 import { MiaoshouTemuFullService } from './miaoshou-temu-full.service';
 import { MiaoshouTemuTemplateService, type TemuTemplateInput } from './miaoshou-temu-template.service';
+import { MiaoshouTemplateMatchService, type TemplateMatchInput } from './miaoshou-template-match.service';
+import { MiaoshouTemplateAutofillService } from './miaoshou-template-autofill.service';
+import { MiaoshouProductResultService } from './miaoshou-product-result.service';
+import { MiaoshouSizeLabelService } from './miaoshou-size-label.service';
 
 @ApiTags('MiaoshouTemuFull')
 @ApiBearerAuth()
@@ -31,11 +35,20 @@ export class MiaoshouController {
     private readonly client: MiaoshouClientService,
     private readonly service: MiaoshouTemuFullService,
     private readonly templates: MiaoshouTemuTemplateService,
+    private readonly templateMatch: MiaoshouTemplateMatchService,
+    private readonly templateAutofill: MiaoshouTemplateAutofillService,
+    private readonly productResults: MiaoshouProductResultService,
+    private readonly sizeLabel: MiaoshouSizeLabelService,
   ) {}
 
   @Get('connection')
   @RequirePermissions('Sourcing.read')
   connection() { return { configured: this.client.isConfigured() }; }
+
+  @Get('queue')
+  @RequirePermissions('Sourcing.read')
+  @ApiOperation({ summary: '妙手写入排队现状（前面还有几个、约等多久）' })
+  queue() { return this.client.queueSnapshot(); }
 
   @Post('public-collect-box/list') @RequirePermissions('Sourcing.read')
   publicItems(@Body() body: Record<string, unknown>) { return this.service.publicItems(body); }
@@ -101,12 +114,66 @@ export class MiaoshouController {
   @Post('images/upload-link') @RequirePermissions('Sourcing.create')
   uploadImage(@Body() body: Record<string, unknown>) { return this.service.uploadImage(body); }
 
+  @Post('images/annotate-size') @RequirePermissions('Sourcing.create')
+  @ApiOperation({ summary: '给尺寸图底图叠加真实尺寸标注（cm/in 双单位）' })
+  annotateSize(@Body() body: Record<string, unknown>, @CurrentUser() user: any) {
+    return this.sizeLabel.annotate({
+      imageUrl: String(body?.imageUrl ?? ''),
+      length: body?.length as number | undefined,
+      width: body?.width as number | undefined,
+      height: body?.height as number | undefined,
+      labelLength: body?.labelLength ? String(body.labelLength) : undefined,
+      labelWidth: body?.labelWidth ? String(body.labelWidth) : undefined,
+      labelHeight: body?.labelHeight ? String(body.labelHeight) : undefined,
+      requestOrigin: '',
+    });
+  }
+
   @Get('templates') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '读取 Temu 全托 AI 模板（服务端共享）' })
   listTemplates() { return this.templates.list(); }
+  @Post('templates/match') @RequirePermissions('Sourcing.read') @ApiOperation({ summary: '按商品资料自动匹配模板（关键词优先，模型兜底）' })
+  matchTemplates(@Body() body: { aiConfigId?: number; useAi?: boolean; items?: TemplateMatchInput[] }) {
+    return this.templateMatch.match(body ?? {});
+  }
+  @Post('templates/autofill') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '按商品自动生成模板（类目 + 标题规则 + 生图提示词）' })
+  autofillTemplates(@Body() body: { aiConfigId?: number; items?: TemplateMatchInput[] }) {
+    return this.templateAutofill.generate(body ?? {});
+  }
   @Put('templates') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '整表保存 AI 模板' })
   saveTemplates(@Body() body: { templates?: TemuTemplateInput[]; activeId?: string }) { return this.templates.bulkSave(body ?? {}); }
   @Post('templates/:id/activate') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '切换当前生效模板' })
   activateTemplate(@Param('id') id: string) { return this.templates.activate(id); }
   @Delete('templates/:id') @RequirePermissions('Sourcing.update') @ApiOperation({ summary: '删除模板' })
   removeTemplate(@Param('id') id: string) { return this.templates.remove(id); }
+
+  // AI 转换结果快照：只用于「刷新后不用重跑」，不是业务主数据。
+  // 读取用 Sourcing.read，写入/删除用 Sourcing.update，与商品处理权限一致。
+  @Post('product-results/batch')
+  @RequirePermissions('Sourcing.read')
+  @ApiOperation({ summary: '批量读取商品的 AI 转换结果（刷新后回填）' })
+  batchProductResults(@Body() body: { keys?: string[] }) { return this.productResults.batch(body?.keys ?? []); }
+
+  @Post('product-results')
+  @RequirePermissions('Sourcing.update')
+  @ApiOperation({ summary: '保存商品的 AI 转换结果快照' })
+  saveProductResult(
+    @Body()
+    body: {
+      key?: string;
+      result?: unknown;
+      images?: unknown;
+      source?: string;
+      /** 前端读到的版本号；带上就会做冲突检查，不一致返回 409 */
+      expectedVersion?: number;
+    },
+    @CurrentUser('username') username: string,
+  ) {
+    // 写入人由服务端从登录态取，不接受前端传，避免伪造「最后编辑人」
+    return this.productResults.save({ ...(body ?? {}), updatedBy: username });
+  }
+
+  @Delete('product-results/:key')
+  @RequirePermissions('Sourcing.update')
+  @ApiOperation({ summary: '删除商品的 AI 转换结果快照' })
+  removeProductResult(@Param('key') key: string) { return this.productResults.remove(key); }
 }

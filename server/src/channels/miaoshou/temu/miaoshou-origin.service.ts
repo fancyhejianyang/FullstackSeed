@@ -129,6 +129,51 @@ export class MiaoshouOriginService {
     return text;
   }
 
+  /**
+   * 制造地（manufacturingLocationRegionShortNameList）只收国家的两位短码。
+   *
+   * AI 很容易把产地省份（"广东省"）写进这个字段，妙手直接报「制造地存在无效国家」并拒绝建品。
+   * 这里按国家字典把能认的值折成 shortName（CN/US…），认不出来的丢弃；
+   * 全空时退回商品产地国家，保证不会把省份写进去。
+   */
+  resolveManufacturingCountries(
+    countries: OriginCountry[],
+    values: unknown,
+    countryValue: unknown,
+  ): string[] {
+    const list = Array.isArray(values) ? values : [];
+    const picked: string[] = [];
+    for (const item of list) {
+      const code = this.matchCountryCode(countries, item);
+      if (code && !picked.includes(code)) picked.push(code);
+    }
+    if (picked.length) return picked;
+    const fallback =
+      this.matchCountryCode(countries, countryValue) || this.normalizeCountry(countryValue);
+    return /^[A-Z]{2}$/.test(fallback) ? [fallback] : [];
+  }
+
+  /** 值 → 国家两位短码；认不出返回空串（省份名会落到这里）。 */
+  private matchCountryCode(countries: OriginCountry[], value: unknown): string {
+    const text = String(value ?? '').trim();
+    if (!text) return '';
+    const upper = text.toUpperCase();
+    const byShort = countries.find(
+      (country) => String(country.shortName ?? '').toUpperCase() === upper,
+    );
+    if (byShort) return upper;
+    const lower = text.toLowerCase();
+    const byName = countries.find((country) =>
+      [country.name, country.chineseName].some(
+        (name) => String(name ?? '').trim().toLowerCase() === lower,
+      ),
+    );
+    if (byName) return String(byName.shortName ?? '').toUpperCase();
+    // 只写了"中国"这类简称时，normalizeCountry 能给出 CN
+    const normalized = this.normalizeCountry(text);
+    return /^[A-Z]{2}$/.test(normalized) ? normalized : '';
+  }
+
   /** 省份"省/市/自治区/壮族…"后缀在字典里是有的，比对时两侧都去掉。 */
   private bareRegionName(value: unknown): string {
     return String(value ?? '')

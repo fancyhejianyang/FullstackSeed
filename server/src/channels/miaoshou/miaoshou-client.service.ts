@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MIAOSHOU_BASE_URL } from './miaoshou-endpoints';
-import { waitForUpstreamSlot } from '../../common/runtime/upstream-throttle';
+import { waitForUpstreamSlot, inspectUpstreamThrottle } from '../../common/runtime/upstream-throttle';
 import { isRateLimited, retryAfterMs } from './temu/miaoshou-request';
 
 /**
@@ -35,6 +35,29 @@ export class MiaoshouClientService {
   private readonly logger = new Logger(MiaoshouClientService.name);
   constructor(private readonly config: ConfigService) {}
   isConfigured() { return Boolean(this.config.get('MIAOSHOU_APP_KEY') && this.config.get('MIAOSHOU_APP_SECRET')); }
+
+  /** 妙手排队的最小间隔；0 表示关闭排队（直接发，靠 429 退避兜底） */
+  minIntervalMs(): number {
+    const value = Number(this.config.get('MIAOSHOU_MIN_INTERVAL_MS') ?? 0);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  /**
+   * 排队现状：前端用它显示「前面还有几个、约等几秒」。
+   *
+   * 多人共用一套妙手凭证时，写入是全局串行的，用户看不到排队就会以为卡死并反复点击，
+   * 反而让队列更长。这里只读不占号，查询本身不会让后面的人多等。
+   */
+  async queueSnapshot() {
+    const intervalMs = this.minIntervalMs();
+    const snapshot = await inspectUpstreamThrottle('miaoshou', intervalMs).catch(() => ({
+      intervalMs,
+      nextAt: 0,
+      waitMs: 0,
+      queueAhead: 0,
+    }));
+    return { ...snapshot, configured: this.isConfigured() };
+  }
 
   /**
    * 调妙手接口。限流（429）在**这里**统一重试，调用方不需要各自包一层。
@@ -66,7 +89,7 @@ export class MiaoshouClientService {
     // 妙手按账号限流（约 1 次/秒）。进程内限流在多实例下等于没限，
     // 这里走运行态存储排队；`MIAOSHOU_MIN_INTERVAL_MS=0` 可关闭。
     // 排号失败不能拖垮业务：宁可照常发（最坏撞一次 429 由退避重试兜住）。
-    const minInterval = Number(this.config.get('MIAOSHOU_MIN_INTERVAL_MS') ?? 0);
+    const minInterval = this.minIntervalMs();
     if (minInterval > 0) {
       try {
         await waitForUpstreamSlot('miaoshou', minInterval);

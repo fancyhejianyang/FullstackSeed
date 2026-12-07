@@ -38,6 +38,85 @@ export function splitCategoryRules(envelope: unknown): {
   };
 }
 
+/**
+ * 按 pid 去重类目属性规则。
+ *
+ * 妙手返回的规则里同一个 pid 会重复出现：抱枕类目的「封面材质 / 填充材料 / 内衬材质」
+ * 都是 pid=2，取值表完全相同（涤纶都是 vid 46248），只是展示名不同。
+ * 三条同 pid 属性一起塞给模型，它会各挑一个值互相打架——资料明写"100% 涤纶"，
+ * 落库却成了"超细纤维"；校验层按 pid 只认一条，另外两条又永远像是没填。
+ * 这里只保留第一条，让模型看到的规则和校验口径一致。
+ */
+export function dedupeRulesByPid(envelope: unknown): unknown {
+  const body = (envelope ?? {}) as Record<string, unknown>;
+  const rules = (body.data ?? body) as Record<string, unknown>;
+  const list = Array.isArray(rules.productAttributeRules)
+    ? (rules.productAttributeRules as ProductRule[])
+    : [];
+  if (!list.length) return envelope;
+  const seen = new Set<number>();
+  const deduped: ProductRule[] = [];
+  for (const rule of list) {
+    const pid = Number(rule?.pid);
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    deduped.push(rule);
+  }
+  const next = { ...rules, productAttributeRules: deduped };
+  return body.data ? { ...body, data: next } : next;
+}
+
+/**
+ * 用货源原文里的材质声明纠正模型的材质属性。
+ *
+ * 资料写着「封面材质：100% 涤纶」，模型却经常按"豹枕/抱枕一般都柔软"挑成「超细纤维」——
+ * 这不是缺项，是**把事实写错**，平台抽检会判虚假描述。材质类取值是有限枚举，
+ * 只要原文里出现了某个枚举词，就以原文为准覆盖模型的选择。
+ *
+ * 只处理材质/材料/成分这类属性，其余属性不动；对不上枚举时保持模型原值。
+ */
+export function alignMaterialAttribute(
+  attributes: Record<string, unknown>[],
+  productRules: ProductRule[],
+  sourceText: string,
+): { attributes: Record<string, unknown>[]; corrected: string | null } {
+  if (!sourceText) return { attributes, corrected: null };
+  const materialRules = productRules.filter((rule) =>
+    /材质|材料|成分/.test(String(rule.name ?? '')),
+  );
+  if (!materialRules.length) return { attributes, corrected: null };
+
+  // 原文里「XX材质：100% 涤纶」这类声明，取出冒号后那一段，材质词只在段内匹配，
+  // 避免把标题里的"棉麻风"误当成面料成分。
+  const mentions: string[] = [];
+  const pattern =
+    /(?:封面材质|内衬材质|填充材料|填充物|面料成分|材质|材料|成分)[：:]\s*([^；;，,\n]{1,40})/g;
+  for (const hit of sourceText.matchAll(pattern)) mentions.push(hit[1]);
+  if (!mentions.length) return { attributes, corrected: null };
+
+  for (const rule of materialRules) {
+    const pid = Number(rule.pid);
+    const index = attributes.findIndex((item) => Number(item.pid) === pid);
+    if (index < 0) continue;
+    const current = String(attributes[index]?.value ?? '');
+    const values = (Array.isArray(rule.values) ? rule.values : []) as Record<string, any>[];
+    // 枚举词按长度倒序，先匹配"聚酯纤维"再匹配"涤纶"，避免被更短的词抢先
+    const candidates = values
+      .filter((value) => String(value?.name ?? '') && mentions.some((text) => text.includes(String(value.name))))
+      .sort((a, b) => String(b.name).length - String(a.name).length);
+    const best = candidates[0];
+    if (!best || String(best.name) === current) continue;
+    attributes[index] = {
+      ...attributes[index],
+      vid: Number(best.vid),
+      name: String(rule.name ?? attributes[index].name ?? ''),
+      value: String(best.name),
+    };
+    return { attributes, corrected: `${current}→${best.name}` };
+  }
+  return { attributes, corrected: null };
+}
+
 export function buildProductIndex(productRules: ProductRule[]): ProductRuleIndex {
   const index: ProductRuleIndex = new Map();
   for (const rule of productRules) {

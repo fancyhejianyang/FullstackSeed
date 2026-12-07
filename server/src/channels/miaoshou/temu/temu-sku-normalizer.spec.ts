@@ -119,7 +119,7 @@ describe('TemuSkuNormalizer', () => {
         price: '9.9',
         skuClassification: 1,
         numberOfPieces: 1,
-        pieceUnitCode: 15,
+        pieceUnitCode: 1,
         numberOfPiecesNew: 1,
         pieceNewUnitCode: 1,
       });
@@ -136,6 +136,31 @@ describe('TemuSkuNormalizer', () => {
         },
       ]);
       expect(result.added).toContain('skuClassification');
+    });
+
+    it('旧结果里的非法单件单位会被纠正为「件」', () => {
+      const result = normalizer.ensureSkuContract(
+        {
+          '0:1': {
+            price: '9.9',
+            skuClassification: 99,
+            numberOfPieces: 0,
+            pieceUnitCode: 15,
+            numberOfPiecesNew: 'x',
+            pieceNewUnitCode: 15,
+          },
+        },
+        [],
+      );
+
+      expect(result.skuMap['0:1']).toMatchObject({
+        skuClassification: 1,
+        numberOfPieces: 1,
+        pieceUnitCode: 1,
+        numberOfPiecesNew: 1,
+        pieceNewUnitCode: 1,
+      });
+      expect(result.added).toContain('pieceUnitCode');
     });
 
     it('类目没有销售属性时不生成 saleAttributes', () => {
@@ -192,6 +217,38 @@ describe('TemuSkuNormalizer', () => {
       );
       expect(result.added).toEqual([]);
       expect(result.attributes).toHaveLength(2);
+    });
+
+    it('父属性已有取值、且该取值在依赖列表里时，不被列表第一个覆盖', () => {
+      // 面料类型的取值同时允许「超细纤维」「涤纶」，资料写的是涤纶，就不能反推成超细纤维
+      const textileRules = [
+        {
+          pid: 2,
+          name: '封面材质',
+          values: [
+            { vid: 1, name: '超细纤维' },
+            { vid: 2, name: '涤纶' },
+          ],
+        },
+        {
+          pid: 619,
+          name: '面料类型',
+          values: [{ vid: 9001, name: '短毛绒', parentVidList: [1, 2] }],
+        },
+      ];
+
+      const result = normalizer.ensureParentAttributes(
+        [
+          { pid: 2, vid: 2, name: '封面材质', value: '涤纶' },
+          { pid: 619, vid: 9001, name: '面料类型', value: '短毛绒' },
+        ],
+        textileRules,
+      );
+
+      expect(result.added).toEqual([]);
+      expect(result.attributes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ pid: 2, vid: 2, value: '涤纶' })]),
+      );
     });
   });
 

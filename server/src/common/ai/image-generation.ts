@@ -12,6 +12,15 @@ import {
   extendedTokenhubResult,
 } from './tokenhub-adapters';
 import type { ModelProtocol } from '../../model-endpoints/model-endpoint.constants';
+/**
+ * 生图统一输出尺寸。
+ *
+ * DashScope 的 multimodal-generation 支持 `parameters.size`（格式 `宽*高`），
+ * 实测文生图与图生图都按这个值出图（响应 usage.width/height 均为 1024）。
+ * Temu 主图要求正方形，全链路统一成 1024×1024，避免下游再裁切。
+ */
+export const IMAGE_GENERATION_SIZE = '1024*1024';
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -77,7 +86,7 @@ export function imageGenerationRequest(
       prompt: content,
       ...(referenceImageDataUrl ? { images: [referenceImageDataUrl] } : {}),
       ...(protocol === 'tokenhubSeedreamImage'
-        ? { size: '2048x2048' }
+        ? { size: '1024x1024' }
         : protocol === 'tokenhubHunyuanImage'
           ? { size: '1024x1024' }
           : {}),
@@ -106,6 +115,8 @@ export function imageGenerationRequest(
         },
         parameters: {
           n: 1,
+          // 统一出 1024×1024：Temu 主图是正方形，先定死尺寸，后面的尺寸标注/转存都不用再缩放
+          size: IMAGE_GENERATION_SIZE,
           ...(referenceImageDataUrl ? { prompt_extend: true } : {}),
         },
       }

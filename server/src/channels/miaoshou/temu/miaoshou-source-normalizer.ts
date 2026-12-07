@@ -97,6 +97,15 @@ export class MiaoshouSourceNormalizer {
   }
 
   /**
+   * 三围重量只认正数。0、空串、"暂无" 都算没采到——
+   * 把 0cm 写进妙手会被平台判成无效尺寸，比留空更难排查。
+   */
+  private measure(value: unknown): number | undefined {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : undefined;
+  }
+
+  /**
    * 1688 搜索页/定时采集只落了列表摘要，没有商品属性表与详情。
    * 这类资料送进模型后，材质、尺寸、重量、颜色只能靠猜，最后整批落到缺项。
    * 转换前先用 1688 详情接口补一次事实资料；接口未配置或无权限时原样返回，不阻断流程。
@@ -155,6 +164,101 @@ export class MiaoshouSourceNormalizer {
       console.warn(`[TemuFull] 1688 详情补采失败 offerId=${offerId}：${reason.slice(0, 200)}`);
       return source;
     }
+  }
+
+  /**
+   * 妙手采集箱详情归一化。
+   *
+   * 妙手返回的是 `sourceAttrs / notesText / notes / colorMap / sizeMap`，
+   * 而给模型的指令里点名要的是 `sourceAttributes / sourceDescription / sourceSpecGroups`。
+   * 名字对不上，模型虽然能"看到"整份 JSON，却抓不住这些结构化事实，
+   * 结果就是材质、产地、规格维度大量进缺项或者靠图片猜。这里统一折成同一套字段名。
+   */
+  normalizeMiaoshouSource(source: Record<string, unknown>): Record<string, unknown> {
+    const data = { ...(source ?? {}) } as Record<string, any>;
+
+    // 1) 属性表：sourceAttrs 兜底 notesText（"Material：Plastic" 一行一条）
+    const pairs: Array<{ name: string; value: string }> = [];
+    const pushPair = (name: unknown, value: unknown) => {
+      const n = String(name ?? '').trim();
+      const v = String(value ?? '').trim();
+      if (!n || !v || n.length > 20) return;
+      if (pairs.some((item) => item.name.toLowerCase() === n.toLowerCase())) return;
+      pairs.push({ name: n, value: v });
+    };
+    for (const item of Array.isArray(data.sourceAttrs) ? data.sourceAttrs : []) {
+      pushPair((item as Record<string, unknown>)?.name, (item as Record<string, unknown>)?.value);
+    }
+    const notesText = String(data.notesText ?? '').trim();
+    for (const line of notesText.split(/\r?\n/)) {
+      const matched = line.match(/^\s*([^:：]{1,20})\s*[:：]\s*(.+?)\s*$/);
+      if (matched) pushPair(matched[1], matched[2]);
+    }
+    for (const item of Array.isArray(data.sourceAttributes) ? data.sourceAttributes : []) {
+      pushPair((item as Record<string, unknown>)?.name, (item as Record<string, unknown>)?.value);
+    }
+
+    // 2) 详情描述：notes 是 HTML（里面还夹着详情图），去掉标签只保留文字
+    const html = String(data.notes ?? '');
+    const plain = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const description = [notesText, plain, String(data.sourceDescription ?? '')]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .slice(0, 3000);
+
+    // 3) 规格维度：colorMap / sizeMap 才是"颜色有哪些、尺码有哪些"
+    const groups: Array<{ name: string; values: string[] }> = [];
+    const colorMap = data.colorMap && typeof data.colorMap === 'object' ? (data.colorMap as Record<string, any>) : null;
+    if (colorMap) {
+      const values = Object.values(colorMap)
+        .map((item) => String((item as Record<string, unknown>)?.name ?? '').trim())
+        .filter(Boolean);
+      if (values.length) groups.push({ name: String(data.colorPropName || '颜色'), values });
+    }
+    const sizeMap = Array.isArray(data.sizeMap) ? (data.sizeMap as Array<Record<string, any>>) : [];
+    if (sizeMap.length) {
+      const values = sizeMap.map((item) => String(item?.name ?? '').trim()).filter(Boolean);
+      if (values.length) groups.push({ name: String(data.sizePropName || '尺码'), values });
+    }
+    const specOptions = groups.length
+      ? [...new Set(groups.flatMap((group) => group.values.map((value) => `${group.name}:${value}`)))].slice(0, 30)
+      : undefined;
+
+    // 4) SKU 包装尺寸：妙手把三围放在 packageLength/Width/Height，AI 要的是 length/width/height
+    let skuMap: Record<string, any> | undefined;
+    if (data.skuMap && typeof data.skuMap === 'object' && !Array.isArray(data.skuMap)) {
+      skuMap = {};
+      for (const [key, row] of Object.entries(data.skuMap as Record<string, any>)) {
+        const item = { ...(row ?? {}) };
+        if (!Number(item.length) && Number(item.packageLength)) item.length = Number(item.packageLength);
+        if (!Number(item.width) && Number(item.packageWidth)) item.width = Number(item.packageWidth);
+        if (!Number(item.height) && Number(item.packageHeight)) item.height = Number(item.packageHeight);
+        if (!Number(item.weight) && Number(data.weight)) item.weight = Number(data.weight);
+        skuMap[key] = item;
+      }
+    }
+
+    // 5) 产地：属性表里的 Origin（如 "Guangdong, China"）就是产地依据
+    const originPair = pairs.find((item) => /^(origin|产地|made in)$/i.test(item.name));
+    const supplierLocation = String(data.sourceSupplierLocation ?? originPair?.value ?? '').trim();
+
+    return {
+      ...data,
+      sourceAttributes: pairs.length ? pairs : data.sourceAttributes,
+      sourceDescription: description || data.sourceDescription,
+      sourceSpecGroups: groups.length ? groups : data.sourceSpecGroups,
+      specOptions: specOptions ?? data.specOptions,
+      sourceSupplierLocation: supplierLocation || data.sourceSupplierLocation,
+      skuMap: skuMap ?? data.skuMap,
+    };
   }
 
   /**
@@ -218,14 +322,34 @@ export class MiaoshouSourceNormalizer {
       ? skuInfo.map((sku: unknown) => this.skus.cleanSpecText((sku as Record<string, any>)?.specAttrs ?? (sku as Record<string, any>)?.spec))
       : skuAttrs).filter(Boolean))].slice(0, 30);
     const skuMap: Record<string, Record<string, unknown>> = {};
-    const skuRows = specOptions.length ? specOptions : ['标准'];
-    skuRows.forEach((specText, index) => {
-      const info = skuInfo[index] as Record<string, any> | undefined;
+    // SKU 行以 skuInfo 的原始顺序为准。specOptions 去过重，拿它当索引会在
+    // 「多个 SKU 规格同名」时把价格和三围错配到别的规格上。
+    const skuRows = skuInfo.length
+      ? skuInfo.slice(0, 60).map((item: any, index: number) => ({
+        specText: this.skus.cleanSpecText(item?.specAttrs ?? item?.spec) || `规格${index + 1}`,
+        info: item,
+      }))
+      : (specOptions.length ? specOptions : ['标准']).map((specText: string) => ({ specText, info: undefined }));
+    // 包装三围重量：插件从详情页内嵌 JSON 采到的是整包尺寸，同一商品所有 SKU 共用。
+    // 单个 SKU 自带尺寸时优先用它。两者都没有才留空——不替用户编数字。
+    const pack = (snapshot.packageInfo && typeof snapshot.packageInfo === 'object' ? snapshot.packageInfo : {}) as Record<string, unknown>;
+    const packMeasures = {
+      length: this.measure(pack.length ?? snapshot.packageLength),
+      width: this.measure(pack.width ?? snapshot.packageWidth),
+      height: this.measure(pack.height ?? snapshot.packageHeight),
+      weight: this.measure(pack.weight ?? snapshot.packageWeight),
+    };
+    skuRows.forEach(({ specText, info }, index) => {
       skuMap[`0:${index}`] = {
         itemNum: offerId ? `${offerId}-${index + 1}` : `SKU${index + 1}`,
         imgUrl: String(info?.imageUrl ?? images[0] ?? '') || null,
         price: String(Number(info?.price ?? info?.consignPrice ?? 0) || collectPrice || ''),
-        length: '', width: '', height: '', weight: '', netWeight: null,
+        // 采到真实三围就写进去，写入妙手时不再由模型估——「尺寸重量不对」多半是这里空着
+        length: this.measure(info?.length) ?? packMeasures.length ?? '',
+        width: this.measure(info?.width) ?? packMeasures.width ?? '',
+        height: this.measure(info?.height) ?? packMeasures.height ?? '',
+        weight: this.measure(info?.weight) ?? packMeasures.weight ?? '',
+        netWeight: null,
         specText: specText || undefined,
       };
     });
@@ -240,7 +364,18 @@ export class MiaoshouSourceNormalizer {
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 3000);
-    const specGroups = Array.isArray(snapshot.skuGroups) ? snapshot.skuGroups : Array.isArray(data.skuGroups) ? data.skuGroups : [];
+    // 规格分组有两种形状：插件 DOM 版是 values: string[]，内嵌 JSON 版是 values: [{name, imageUrl}]。
+    // 统一拍平成名字列表再交给模型，否则同一句提示词要兼容两种结构。
+    const rawGroups = Array.isArray(snapshot.skuGroups) ? snapshot.skuGroups : Array.isArray(data.skuGroups) ? data.skuGroups : [];
+    const specGroups = rawGroups
+      .map((group: any) => ({
+        name: String(group?.name ?? group?.prop ?? '').slice(0, 20),
+        values: (Array.isArray(group?.values) ? group.values : [])
+          .map((value: any) => (typeof value === 'string' ? value : String(value?.name ?? value?.value ?? '')))
+          .filter(Boolean)
+          .slice(0, 40),
+      }))
+      .filter((group) => group.values.length);
     const supplierLocation = String(supplier.location ?? snapshot.location ?? snapshot.supplierLocation ?? '').trim();
 
     return {

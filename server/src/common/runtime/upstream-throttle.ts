@@ -76,6 +76,49 @@ export async function waitForUpstreamSlot(
   if (wait > 0) await sleep(wait);
 }
 
+/** 排队现状快照：给「现在提交要等多久」这类问题一个可展示的答案 */
+export interface UpstreamThrottleSnapshot {
+  /** 生效的最小间隔（ms），0 表示该上游没开排队 */
+  intervalMs: number;
+  /** 队列尾部（最后一次已预约的时间片）的时间戳，0 表示当前空闲 */
+  nextAt: number;
+  /** 现在提交一个请求要等多久（ms）；空闲时为 0 */
+  waitMs: number;
+  /** 排在这个新请求前面的请求数；空闲时为 0 */
+  queueAhead: number;
+}
+
+/** 该上游没开排队时的固定快照 */
+const NO_QUEUE: UpstreamThrottleSnapshot = { intervalMs: 0, nextAt: 0, waitMs: 0, queueAhead: 0 };
+
+/**
+ * 只读地看一眼某个上游的排队情况，不改动排号。
+ *
+ * 之所以要“只读”：如果为了查状态也去 reserve 一个时间片，看一眼就把后面的请求往后推一格。
+ * 这里读到的是别人已经预约好的时间片，足够回答“还要等多久”。
+ */
+export async function inspectUpstreamThrottle(
+  name: string,
+  intervalMs: number,
+  options: { store?: KeyValueStore; now?: () => number } = {},
+): Promise<UpstreamThrottleSnapshot> {
+  if (!(intervalMs > 0)) return NO_QUEUE;
+  const store = options.store ?? getRuntimeStore();
+  const current = (options.now ?? Date.now)();
+  const last = Number(await store.get(`${NEXT_AT_PREFIX}${name}`)) || 0;
+  const delay = last - current;
+  // 队列尾部已过去 = 空闲：新请求立刻可发，不用等也不用排
+  if (delay <= 0) return { intervalMs, nextAt: 0, waitMs: 0, queueAhead: 0 };
+  return {
+    intervalMs,
+    nextAt: last,
+    // 新请求拿到的是队尾之后的一格，所以要额外等一个间隔
+    waitMs: delay + intervalMs,
+    // 队尾之前还有几格，加上正在使用队尾的那一个
+    queueAhead: Math.round(delay / intervalMs) + 1,
+  };
+}
+
 /** 测试与运维用：清掉某个上游的节流状态 */
 export async function resetUpstreamThrottle(
   name: string,

@@ -20,12 +20,19 @@ import { TemuListingDraftsController } from './temu/temu-listing-drafts.controll
 import { AiFeatureConfigsModule } from '../ai-feature-configs/ai-feature-configs.module';
 import { KnowledgeAiProvidersModule } from '../knowledge-ai-providers/knowledge-ai-providers.module';
 import { AiMaterialsModule } from '../ai-materials/ai-materials.module';
+import { UploadsModule } from '../uploads/uploads.module';
+import { StorageConfigModule } from '../storage-config/storage-config.module';
+import { MiaoshouSizeLabelService } from './miaoshou/miaoshou-size-label.service';
 import { MiaoshouClientService } from './miaoshou/miaoshou-client.service';
 import { MiaoshouAiPrecheckService } from './miaoshou/miaoshou-ai-precheck.service';
 import { MiaoshouController } from './miaoshou/miaoshou.controller';
 import { MiaoshouTemuFullService } from './miaoshou/miaoshou-temu-full.service';
 import { MiaoshouTemuTemplate } from './miaoshou/entities/miaoshou-temu-template.entity';
+import { MiaoshouProductResult } from './miaoshou/entities/miaoshou-product-result.entity';
+import { MiaoshouProductResultService } from './miaoshou/miaoshou-product-result.service';
 import { MiaoshouTemuTemplateService } from './miaoshou/miaoshou-temu-template.service';
+import { MiaoshouTemplateMatchService } from './miaoshou/miaoshou-template-match.service';
+import { MiaoshouTemplateAutofillService } from './miaoshou/miaoshou-template-autofill.service';
 import { TemuSkuNormalizer } from './miaoshou/temu/temu-sku-normalizer';
 import { MiaoshouOriginService } from './miaoshou/temu/miaoshou-origin.service';
 import { MiaoshouPublishService } from './miaoshou/temu/miaoshou-publish.service';
@@ -44,7 +51,7 @@ import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normal
  * 但都通过各自的 ClientService 统一出口，不要在业务代码里直接 fetch。
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Shop, Ali1688CollectedProduct, Ali1688CollectionRule, Ali1688CollectionRun, Ali1688BrowserToken, TemuListingDraft, MiaoshouTemuTemplate]), AiFeatureConfigsModule, KnowledgeAiProvidersModule, AiMaterialsModule],
+  imports: [TypeOrmModule.forFeature([Shop, Ali1688CollectedProduct, Ali1688CollectionRule, Ali1688CollectionRun, Ali1688BrowserToken, TemuListingDraft, MiaoshouTemuTemplate, MiaoshouProductResult]), AiFeatureConfigsModule, KnowledgeAiProvidersModule, AiMaterialsModule, UploadsModule, StorageConfigModule],
   controllers: [ShopsController, Ali1688Controller, TemuListingDraftsController, MiaoshouController],
   providers: [
     ChannelTokenCryptoService,
@@ -59,6 +66,10 @@ import { MiaoshouSourceNormalizer } from './miaoshou/temu/miaoshou-source-normal
     MiaoshouAiPrecheckService,
     MiaoshouTemuFullService,
     MiaoshouTemuTemplateService,
+    MiaoshouTemplateMatchService,
+    MiaoshouTemplateAutofillService,
+    MiaoshouProductResultService,
+    MiaoshouSizeLabelService,
     TemuSkuNormalizer,
     MiaoshouOriginService,
     MiaoshouPublishService,

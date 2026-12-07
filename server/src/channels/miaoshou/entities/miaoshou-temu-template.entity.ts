@@ -64,7 +64,17 @@ export class MiaoshouTemuTemplate {
 
   /** 轮播图提示词：`[{ ratio, prompt }]`，按第 1 张、第 2 张…的顺序生成 */
   @Column({ type: 'json', nullable: true })
-  carouselPrompts: Array<{ ratio: string; prompt: string }> | null;
+  carouselPrompts: Array<{ ratio: string; prompt: string; /** 这一张的名称（封面图/场景图…），仅前端展示用 */ name?: string }> | null;
+
+  /**
+   * 匹配用别名：生成模板时模型给出的中英同义词。
+   *
+   * 只参与「商品 → 模板」判定，不展示、不影响生成内容。
+   * 妙手标题是英文、模板类目是中文，没有这层同义词就只能每次都问模型；
+   * 有了它，同品类商品在本地 5ms 内就能命中。
+   */
+  @Column({ type: 'json', nullable: true })
+  aliases: string[] | null;
 
   /**
    * 默认包装尺寸与重量（cm / g）：货源资料确实没写尺寸重量时用它兜底，

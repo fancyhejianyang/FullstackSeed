@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { KnowledgeAiProvidersService } from '../../../knowledge-ai-providers/knowledge-ai-providers.service';
 import { MiaoshouClientService } from '../miaoshou-client.service';
 import { MIAOSHOU_FULL } from '../miaoshou-endpoints';
@@ -26,6 +26,7 @@ export type CategoryModelConfig = {
  */
 @Injectable()
 export class MiaoshouCategoryService {
+  private readonly logger = new Logger(MiaoshouCategoryService.name);
   /** 关键词预筛时送给模型的末级候选上限 */
   private static readonly KEYWORD_CANDIDATE_LIMIT = 150;
   /** 单次下钻候选池里的末级类目上限，超过则继续下钻一层 */
@@ -139,14 +140,30 @@ export class MiaoshouCategoryService {
     ) {
       return this.categoryCache.nodes;
     }
-    const raw = await this.client.post<Record<string, unknown>>(
-      MIAOSHOU_FULL.categories,
-      {},
-    );
-    const nodes = this.flattenCategoryTree(raw);
-    if (!nodes.size) throw new BadRequestException('妙手类目树为空，无法检索类目');
-    this.categoryCache = { at: Date.now(), nodes };
-    return nodes;
+    // 类目树是 ~4.5 万节点的静态数据，刷新失败时沿用上一版旧缓存，而不是让一次上游抖动
+    // 拖垮整条转换（实测妙手 get_category_tree_by_site 偶发 fetch failed → 502，
+    // 用户重试等了 8 分钟仍失败）。老版本树最多滞后一个 TTL，对选类目没有实质影响。
+    try {
+      const raw = await this.client.post<Record<string, unknown>>(
+        MIAOSHOU_FULL.categories,
+        {},
+      );
+      const nodes = this.flattenCategoryTree(raw);
+      if (!nodes.size) throw new BadRequestException('妙手类目树为空，无法检索类目');
+      this.categoryCache = { at: Date.now(), nodes };
+      return nodes;
+    } catch (error) {
+      if (this.categoryCache?.nodes.size) {
+        const ageMin = Math.round((Date.now() - this.categoryCache.at) / 60000);
+        this.logger.warn(
+          `类目树刷新失败，沿用缓存中的旧版本（${this.categoryCache.nodes.size} 节点，已缓存 ${ageMin} 分钟）：`
+          + (error instanceof Error ? error.message : String(error)),
+        );
+        return this.categoryCache.nodes;
+      }
+      // 没有任何可用缓存（首次加载就失败）时才真正抛错
+      throw error;
+    }
   }
 
   /** 类目检索：数字按 cid 精确/前缀匹配，文本按名称与路径包含匹配，末级类目优先。 */
@@ -234,6 +251,20 @@ export class MiaoshouCategoryService {
       }
     }
     return [...grams].slice(0, 80);
+  }
+
+  /**
+   * 用一段中文文本在类目树里定位末级类目（纯本地匹配，不调模型）。
+   *
+   * 自动建模板时用：模型先把商品标题归纳成中文品类词，再拿这些词来查 cid，
+   * 比让模型直接背 cid 稳，也省掉逐条下钻的好几次调用。
+   */
+  findLeafCidsByText(
+    nodes: Map<string, CategoryNode>,
+    text: string,
+    limit = 8,
+  ): string[] {
+    return this.keywordLeafCids(nodes, text, limit);
   }
 
   private keywordLeafCids(

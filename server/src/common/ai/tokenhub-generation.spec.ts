@@ -63,7 +63,7 @@ describe('TokenHub 协议适配', () => {
       model: 'seedream-image-v5.0-pro',
       prompt: '画猫',
       images: ['https://example.com/cat.png'],
-      size: '2048x2048',
+      size: '1024x1024',
     });
     expect(
       generationResult(
