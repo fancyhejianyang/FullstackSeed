@@ -8,9 +8,12 @@ const state = document.getElementById('state');
   const client = await FS1688.ensure();
   browserLine.textContent = `当前浏览器：${FS1688.describe(client)}`;
   deviceInput.value = client.deviceName === `${client.browser} 采集器` ? '' : client.deviceName;
-  const data = await chrome.storage.local.get(['baseUrl', 'collectorToken']);
+  const data = await chrome.storage.local.get(['baseUrl', 'collectorToken', 'baseUrlSource']);
   baseUrl.value = data.baseUrl || 'http://localhost:4000';
   tokenInput.value = data.collectorToken || '';
+  if (data.baseUrlSource === 'auto' && data.baseUrl) {
+    state.textContent = '地址由后台页面自动识别；后端换地址后，打开一次后台页面再点插件即可刷新';
+  }
 })();
 
 function readForm() {
@@ -35,6 +38,7 @@ document.getElementById('save').addEventListener('click', async () => {
     await chrome.storage.local.set({
       baseUrl: url,
       collectorToken: token,
+      baseUrlSource: 'manual',
       deviceName: deviceName || `${client.browser} 采集器`,
     });
     browserLine.textContent = `当前浏览器：${FS1688.describe({ ...client, deviceName: deviceName || `${client.browser} 采集器` })}`;

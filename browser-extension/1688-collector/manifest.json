@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FullstackSeed 1688 采集器",
-  "version": "1.0.4",
+  "version": "1.0.14",
   "description": "从当前打开的 1688 商品或搜索结果页面采集商品到 FullstackSeed，支持 Edge / Chrome 等多个浏览器同时采集。",
   "permissions": [
     "activeTab",
