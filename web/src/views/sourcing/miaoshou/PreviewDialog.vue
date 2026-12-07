@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { getMiaoshouCategoryRules } from '@/api/sourcing';
 import { groupMissingFields, missingLabel, missingSummary } from './labels';
+import { useImageRetry } from './workbench/image-retry';
+import { describeEstimatedFields } from './workbench/estimated-fields';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -17,6 +20,8 @@ const props = defineProps<{
   confirmText?: string;
   /** 这条还没做 AI 转换时，允许在预览里直接发起处理 */
   showProcess?: boolean;
+  /** 类目官方属性规则：父级已加载就直接用，省一次请求；没有就自己按 cid 拉 */
+  rules?: Array<{ pid: number; name: string; values?: Array<{ vid: number; name: string }> }> | null;
 }>();const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void;
   (event: 'confirm'): void;
@@ -24,6 +29,7 @@ const props = defineProps<{
   (event: 'prev'): void;
   (event: 'next'): void;
   (event: 'process'): void;
+  (event: 'update-attribute', payload: { field: string; name: string; pid: number; vid: number; value: string }): void;
 }>();
 
 const visible = computed({
@@ -34,6 +40,9 @@ const visible = computed({
 const tab = ref<'generated' | 'collected' | 'sku'>('generated');
 const index = ref(0);
 const showAllAttributes = ref(false);
+/** 父级没传规则时自己拉一份，用来给推断项提供官方取值下拉 */
+const localRules = ref<Array<{ pid: number; name: string; values: Array<{ vid: number; name: string }> }>>([]);
+const rulesLoading = ref(false);
 
 const groups = computed(() => ({
   generated: props.generatedImages,
@@ -42,6 +51,8 @@ const groups = computed(() => ({
 }));
 const images = computed(() => groups.value[tab.value] ?? []);
 const current = computed(() => images.value[index.value] ?? images.value[0] ?? '');
+/** 图床偶发失败时自动重拉，仍失败才显示「点此重试」 */
+const { srcOf: imgSrc, onError: imgError, retry: imgRetry } = useImageRetry();
 
 const attributes = computed(() => {
   const info = props.info ?? {};
@@ -58,6 +69,65 @@ const hasResult = computed(() => Boolean(props.info && Object.keys(props.info).l
 /** 服务端按模板默认包装尺寸/重量补齐的字段，摊开给运营确认，避免把兜底值当采集值。 */
 const defaultedFields = computed<string[]>(() => (Array.isArray(props.info?.defaultedFields) ? props.info!.defaultedFields : []));
 const defaultedText = computed(() => defaultedFields.value.slice(0, 4).map(missingLabel).join('、') + (defaultedFields.value.length > 4 ? ' …' : ''));
+/** 模型推断/估算出来的取值（枚举属性择近值、包装尺寸重量估值）：不阻止写入，但要提示核对。 */
+const estimatedFields = computed<string[]>(() => (Array.isArray(props.info?.estimatedFields) ? props.info!.estimatedFields : []));
+const estimatedEntries = computed(() => describeEstimatedFields(estimatedFields.value));
+/** 高影响项数量：风格/图案/主题这类会影响搜索曝光，值得人工看一眼 */
+const estimatedHighCount = computed(() => estimatedEntries.value.filter((entry) => entry.impact === 'high').length);
+/** 属性规则按 pid 去重：妙手同一 pid 会重复出现（封面材质/填充材料/内衬材质），不去重下拉会重复 */
+const productRules = computed(() => {
+  const raw = (props.rules?.length ? props.rules : localRules.value) ?? [];
+  const seen = new Map<number, { pid: number; name: string; values: Array<{ vid: number; name: string }> }>();
+  for (const rule of raw) {
+    if (!rule || !rule.name || seen.has(rule.pid)) continue;
+    seen.set(rule.pid, { pid: rule.pid, name: rule.name, values: rule.values ?? [] });
+  }
+  return [...seen.values()];
+});
+function ruleOf(name: string) {
+  return productRules.value.find((rule) => rule.name === name) ?? null;
+}
+function valueOfAttribute(name: string): string {
+  const list = Array.isArray(props.info?.attributes) ? (props.info!.attributes as Record<string, any>[]) : [];
+  return String(list.find((item) => String(item?.name ?? '') === name)?.value ?? '');
+}
+/** 包装度量：取第一个 SKU 的对应字段展示，改值请去 SKU 页签 */
+function skuValueOf(field: string): string {
+  const hit = /\.([A-Za-z]+)$/.exec(field);
+  const key = hit?.[1];
+  const sku = firstSku.value as Record<string, any> | null;
+  if (!key || !sku) return '—';
+  const value = sku[key];
+  return value === null || value === undefined || value === '' ? '—' : `${value}${key === 'weight' ? ' g' : ' cm'}`;
+}
+function changeEstimated(field: string, name: string, valueName: string) {
+  const rule = ruleOf(name);
+  const option = rule?.values.find((item) => item.name === valueName);
+  if (!rule || !option) return;
+  emit('update-attribute', { field, name, pid: rule.pid, vid: option.vid, value: option.name });
+}
+async function loadRulesForPreview() {
+  if (props.rules?.length || rulesLoading.value) return;
+  const cid = Number(props.info?.cid);
+  if (!cid) return;
+  rulesLoading.value = true;
+  try {
+    const response = await getMiaoshouCategoryRules({ cid });
+    const payload = (response as any)?.data?.data ?? (response as any)?.data ?? response;
+    localRules.value = (Array.isArray(payload?.productAttributeRules) ? payload.productAttributeRules : []).map((rule: any) => ({
+      pid: Number(rule.pid),
+      name: String(rule.name ?? ''),
+      values: (Array.isArray(rule.values) ? rule.values : []).map((value: any) => ({
+        vid: Number(value.vid),
+        name: String(value.name ?? ''),
+      })),
+    }));
+  } catch {
+    // 拉不到规则就退化成纯文字展示，不挡预览
+  } finally {
+    rulesLoading.value = false;
+  }
+}
 
 const firstSku = computed(() => {
   const map = props.info?.skuMap;
@@ -97,6 +167,8 @@ watch(() => props.modelValue, (open) => {
   if (!groups.value[tab.value].length) {
     tab.value = props.generatedImages.length ? 'generated' : props.collectedImages.length ? 'collected' : 'sku';
   }
+  // 有推断的枚举属性时需要官方取值才能改，父级没给规则就在这里补一次
+  if (estimatedEntries.value.some((entry) => entry.kind === 'attribute')) void loadRulesForPreview();
 });
 watch(tab, () => { index.value = 0; });
 
@@ -125,7 +197,21 @@ function step(delta: number) {
         </el-tabs>
         <div class="stage">
           <el-button v-if="images.length > 1" circle class="nav prev" @click="step(-1)">‹</el-button>
-          <el-image v-if="current" :src="current" fit="contain" :preview-src-list="images" :initial-index="index" />
+          <el-image
+            v-if="current"
+            :src="imgSrc(current)"
+            fit="contain"
+            :preview-src-list="images"
+            :initial-index="index"
+            @error="imgError(current)"
+          >
+            <template #error>
+              <div class="img-fail" @click="imgRetry(current)">
+                <span>图片加载失败</span>
+                <b>点此重试</b>
+              </div>
+            </template>
+          </el-image>
           <el-empty v-else description="这一类还没有图片" :image-size="80" />
           <el-button v-if="images.length > 1" circle class="nav next" @click="step(1)">›</el-button>
         </div>
@@ -133,11 +219,16 @@ function step(delta: number) {
           <el-image
             v-for="(url, position) in images"
             :key="url"
-            :src="url"
-            fit="cover"
+            :src="imgSrc(url)"
+            fit="contain"
             :class="{ active: position === index }"
             @click="index = position"
-          />
+            @error="imgError(url)"
+          >
+            <template #error>
+              <div class="thumb-fail" @click.stop="imgRetry(url)">重试</div>
+            </template>
+          </el-image>
         </div>
         <div class="stage-foot">
           <span class="hint">← → 切换图片</span>
@@ -179,6 +270,33 @@ function step(delta: number) {
             <div class="label">模板兜底</div>
             <div class="value muted">{{ defaultedFields.length }} 项按模板默认值补齐：{{ defaultedText }}</div>
           </div>
+          <div v-if="estimatedEntries.length" class="row">
+            <div class="label">
+              AI 推断 {{ estimatedEntries.length }} 项
+              <span v-if="estimatedHighCount" class="est-badge">建议核对 {{ estimatedHighCount }}</span>
+              <span class="est-tip">资料里没有、按商品常识选的官方取值；改完即生效</span>
+            </div>
+            <div class="est-list" v-loading="rulesLoading">
+              <div v-for="entry in estimatedEntries" :key="entry.field" class="est-item">
+                <span class="est-name" :title="entry.reason">{{ entry.name }}</span>
+                <el-select
+                  v-if="entry.kind === 'attribute' && ruleOf(entry.name)"
+                  :model-value="valueOfAttribute(entry.name)"
+                  size="small"
+                  filterable
+                  class="est-select"
+                  @update:model-value="(value: any) => changeEstimated(entry.field, entry.name, String(value))"
+                >
+                  <el-option v-for="option in ruleOf(entry.name)!.values" :key="option.vid" :label="option.name" :value="option.name" />
+                </el-select>
+                <span v-else-if="entry.kind === 'sku'" class="est-value">{{ skuValueOf(entry.field) }}</span>
+                <span v-else class="est-value">{{ valueOfAttribute(entry.name) || '—' }}</span>
+                <el-tag size="small" :type="entry.impact === 'high' ? 'warning' : 'info'" effect="plain">
+                  {{ entry.impact === 'high' ? '建议核对' : '可忽略' }}
+                </el-tag>
+              </div>
+            </div>
+          </div>
           <div class="row">
             <el-button v-if="attributes.length > 4" text type="primary" size="small" @click="showAllAttributes = !showAllAttributes">
               {{ showAllAttributes ? '收起属性' : `查看全部属性（${attributes.length}）` }}
@@ -207,8 +325,8 @@ function step(delta: number) {
           </el-alert>
         </template>
 
-        <el-empty v-else description="还没有做 AI 转换，右侧只显示采集资料" :image-size="70">
-          <p class="hint">采集图、原标题已在左侧；标题、类目、属性、SKU 要跑一次 AI 转换才会生成。</p>
+        <el-empty v-else description="还没有做 AI 处理，右侧只显示采集资料" :image-size="70">
+          <p class="hint">采集图、原标题已在左侧；跑一次 AI 处理，标题、类目、属性、SKU 会一起生成（就是 Temu 规格）。</p>
         </el-empty>
       </div>
     </div>
@@ -216,7 +334,7 @@ function step(delta: number) {
     <template #footer>
       <div class="footer">
         <el-button @click="emit('detail')">打开完整详情</el-button>
-        <el-button v-if="!hasResult && showProcess" type="primary" @click="emit('process')">开始 AI 转换</el-button>
+        <el-button v-if="!hasResult && showProcess" type="primary" @click="emit('process')">开始 AI 处理</el-button>
         <el-button v-else type="primary" :disabled="confirmDisabled" @click="emit('confirm')">{{ confirmText || '确认无误并写入妙手未发布' }}</el-button>
       </div>
     </template>
@@ -232,17 +350,33 @@ function step(delta: number) {
 .preview-left{min-width:0;display:flex;flex-direction:column;gap:10px}
 .preview-tabs :deep(.el-tabs__header){margin-bottom:8px}
 .stage{position:relative;display:flex;align-items:center;justify-content:center;background:var(--el-fill-color-light);border-radius:10px;height:360px;overflow:hidden}
-.stage .el-image{max-width:100%;max-height:100%}
+.stage .el-image{width:100%;height:100%;display:block}
+.stage :deep(.el-image__inner){object-fit:contain}
+.stage :deep(.el-image__error),.stage :deep(.el-image__placeholder){width:100%;height:100%}
 .stage .nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2}
 .stage .prev{left:10px}
 .stage .next{right:10px}
 .thumbs{display:flex;gap:8px;flex-wrap:wrap}
-.thumbs .el-image{width:54px;height:54px;border-radius:6px;cursor:pointer;border:2px solid transparent}
+.thumbs .el-image{width:54px;height:54px;border-radius:6px;cursor:pointer;border:2px solid transparent;background:var(--el-fill-color);overflow:hidden}
+.thumbs :deep(.el-image__inner){object-fit:contain}
 .thumbs .el-image.active{border-color:var(--el-color-primary)}
+.img-fail{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;width:100%;height:100%;
+  font-size:12px;color:var(--el-text-color-secondary);cursor:pointer}
+.img-fail b{font-weight:500;color:var(--el-color-primary)}
+.thumb-fail{display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:11px;
+  color:var(--el-color-primary);background:var(--el-fill-color);cursor:pointer}
 .preview-right{display:flex;flex-direction:column;gap:14px;min-width:0}
 .row .label{font-size:12px;color:var(--el-text-color-secondary);margin-bottom:6px}
 .row .value{font-size:13px;line-height:1.5}
 .row .value.muted{color:var(--el-text-color-secondary)}
+.row .value.warn{color:var(--el-color-warning)}
+.est-badge{font-size:11px;color:var(--el-color-warning);background:var(--el-color-warning-light-9);border-radius:8px;padding:0 6px;margin-left:6px}
+.est-tip{font-size:11px;color:var(--el-text-color-placeholder);margin-left:8px;font-weight:400}
+.est-list{display:flex;flex-direction:column;gap:6px}
+.est-item{display:flex;align-items:center;gap:8px;font-size:12px;padding:4px 8px;background:var(--el-fill-color-light);border-radius:6px}
+.est-name{flex:none;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--el-text-color-secondary)}
+.est-select{flex:1;min-width:0}
+.est-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--el-text-color-primary)}
 .attrs{display:flex;flex-direction:column;gap:6px}
 .attr{display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:4px 8px;background:var(--el-fill-color-light);border-radius:6px}
 .attr span{color:var(--el-text-color-secondary);flex:none}

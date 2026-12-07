@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import type { UploadRequestOptions } from 'element-plus';
 import { startMiaoshouImageProcessing, uploadListingImage, uploadMiaoshouImageLink, waitForAiMaterialImage } from '@/api/sourcing';
 
@@ -9,10 +9,13 @@ const props = defineProps<{
   imageUrl: string;
   aiConfigId?: number;
   defaultPrompt?: string;
+  /** SKU 分组里的图挂在 SKU 行上，删掉会让规格没图，那边不给删 */
+  canDelete?: boolean;
 }>();
 const emit = defineEmits<{
   (event: 'update:modelValue', value: boolean): void;
   (event: 'replaced', value: string): void;
+  (event: 'deleted', value: string): void;
 }>();
 
 const visible = computed({
@@ -149,6 +152,21 @@ function errorText(error: unknown, fallback: string) {
   if (typeof message === 'string' && message) return message;
   return error instanceof Error ? error.message : fallback;
 }
+
+/** 删除当前这张图：只从本商品的图片列表里移除，磁盘上的文件不动（重写记录/预览还要用） */
+async function removeImage() {
+  if (props.canDelete === false) return;
+  try {
+    await ElMessageBox.confirm(
+      '删除后这张图会从当前商品的图片列表里移除，写入妙手时不再使用。磁盘上的原文件不会被删除，需要时可以重新上传。',
+      '删除这张图',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+    );
+  } catch {
+    return;
+  }
+  emit('deleted', props.imageUrl);
+}
 </script>
 
 <template>
@@ -197,6 +215,16 @@ function errorText(error: unknown, fallback: string) {
         <p class="hint">生成完成后直接替换当前图片，原图会自动保留在采集图里。</p>
       </div>
     </div>
+    <template #footer>
+      <div class="dialog-foot">
+        <el-tooltip placement="top" :disabled="canDelete !== false" content="SKU 图挂在规格行上，要删请到 SKU 页签删掉该规格">
+          <span>
+            <el-button type="danger" plain :disabled="canDelete === false" @click="removeImage">删除这张图</el-button>
+          </span>
+        </el-tooltip>
+        <el-button @click="visible = false">关闭</el-button>
+      </div>
+    </template>
   </el-dialog>
 </template>
 
@@ -215,4 +243,5 @@ function errorText(error: unknown, fallback: string) {
 .ref .side-title{margin:0 0 2px}
 .wide{width:100%}
 .hint{font-size:12px;color:var(--el-text-color-secondary);margin:0}
+.dialog-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
 </style>

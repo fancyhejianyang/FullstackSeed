@@ -76,7 +76,9 @@ export interface TemuTemplate {
   /** 已绑定的常用类目，一个模板可挂多个叶子类目 */
   boundCategories: Array<{ cid: string; name: string; path?: string }>;
   /** 轮播图提示词，按第 1 张、第 2 张…顺序 */
-  carouselPrompts: Array<{ ratio: string; prompt: string }>;
+  carouselPrompts: Array<{ ratio: string; prompt: string; /** 这一张叫什么（封面图/场景图…）：只用于模板里区分，写进妙手时用不到 */ name?: string }>;
+  /** 匹配别名（中英同义词）：服务端写入并用于商品→模板判定，保存模板时要原样带回 */
+  aliases: string[];
   /** 默认包装尺寸重量（cm / g），AI 与货源都没给出时兜底 */
   defaultPackage: DefaultPackage;
   pricing: PricingRule;

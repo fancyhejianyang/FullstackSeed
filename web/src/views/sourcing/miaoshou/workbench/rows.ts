@@ -5,6 +5,7 @@
  * ID / 店铺 / 发布结果的处理口径，放一起避免各处各写一份。
  */
 import type { MiaoshouFullItem } from '@/api/sourcing';
+import type { WorkRow } from '../types';
 
 export type ShopSummary = { shopId: number; shopNick?: string; platformShopName?: string; siteName?: string; site?: string };
 
@@ -17,9 +18,18 @@ export function itemId(row: MiaoshouFullItem): number {
   return Number(row.commonCollectBoxDetailId ?? row.detailId ?? row.collectBoxDetailId ?? row.id ?? 0) || 0;
 }
 
-/** 同一个采集箱商品可能同时挂在多个店铺下（commonCollectBoxDetailId 相同），列表 key 要带上明细 ID。 */
-export function rowKey(row: MiaoshouFullItem): string {
-  return `${itemId(row)}-${String(row.collectBoxDetailId ?? row.detailId ?? '')}`;
+/**
+ * 同一个采集箱商品可能同时挂在多个店铺下（commonCollectBoxDetailId 相同），列表 key 要带上明细 ID。
+ *
+ * 注意这里**必须**和列表行（`fromMiaoshou` 生成的 `WorkRow.key`）算出同一个字符串：
+ * AI 结果与生成图是按这个 key 存在内存仓库里的，两处口径一旦不同，
+ * 从列表点进编辑页就取不到结果——表现就是"换个商品再回来，之前的 AI 结果没了要重跑"。
+ * 列表行自己已经算好了 key（含 ali1688 的 `ali-<offerId>`），优先沿用。
+ */
+export function rowKey(row: MiaoshouFullItem | WorkRow): string {
+  const work = row as WorkRow;
+  if (work && typeof work.key === 'string' && work.key) return work.key;
+  return `${itemId(row as MiaoshouFullItem)}-${String((row as MiaoshouFullItem).collectBoxDetailId ?? (row as MiaoshouFullItem).detailId ?? '')}`;
 }
 
 /** 发布接口要的是全托采集箱明细 ID（collectBoxDetailId），不是公共箱 ID。 */

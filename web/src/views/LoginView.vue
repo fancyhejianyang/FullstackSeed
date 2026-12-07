@@ -14,8 +14,9 @@ const formRef = ref<InstanceType<typeof Form>>();
 const loading = ref(false);
 
 const form = reactive({
-  username: 'root',
-  password: 'root123',
+  // 不预填任何凭据：内网共享时预填 root/root123 会让任何人点一下登录就进管理员账号
+  username: '',
+  password: '',
 });
 
 // 凭据保持原样传递，不能使用 Input 默认的失焦去空格行为。
@@ -93,7 +94,6 @@ async function handleLogin() {
           </Button>
         </template>
       </Form>
-      <div class="mt-lg text-center text-secondary text-xs">默认账号：root / root123</div>
     </el-card>
   </div>
 </template>

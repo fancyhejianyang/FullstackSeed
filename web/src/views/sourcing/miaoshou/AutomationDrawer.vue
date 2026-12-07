@@ -161,18 +161,38 @@ function patch<K extends keyof WorkbenchSettings>(key: K, value: WorkbenchSettin
         </div>
         <div class="row">
           <label>自动生成图片</label>
-          <el-switch :model-value="draft.autoGenerateImage" size="small" @update:model-value="(value: any) => patch('autoGenerateImage', Boolean(value))" />
-          <el-select
-            v-if="draft.autoGenerateImage"
-            :model-value="draft.imageProduct"
-            size="small"
-            class="product-select"
-            @update:model-value="(value: any) => patch('imageProduct', value)"
-          >
-            <el-option label="image2" value="image2" />
-            <el-option label="通用图生图" value="imageToImage" />
-          </el-select>
+          <div class="inline">
+            <el-switch :model-value="draft.autoGenerateImage" size="small" @update:model-value="(value: any) => patch('autoGenerateImage', Boolean(value))" />
+            <el-select
+              v-model="draft.imageAiConfigId"
+              size="small"
+              filterable
+              clearable
+              :loading="configLoading"
+              placeholder="选择图片生成配置"
+            >
+              <el-option
+                v-for="cfg in imageConfigs"
+                :key="cfg.id"
+                :value="cfg.id"
+                :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
+                :disabled="!cfg.isEnabled"
+              />
+            </el-select>
+          </div>
+          <span class="state">{{ draft.autoGenerateImage ? 'AI 处理成功后按模板提示词逐张生图，约 1-2 分钟/张；有缺项的商品不生成' : '只做 AI 处理（生成 Temu 规格），不生成图' }}</span>
         </div>
+        <div class="row">
+          <label>自动匹配模板</label>
+          <el-switch :model-value="draft.autoMatchTemplate !== false" size="small" @update:model-value="(value: any) => patch('autoMatchTemplate', Boolean(value))" />
+          <span class="state">{{ draft.autoMatchTemplate !== false ? '按商品挑模板' : '整批共用当前模板' }}</span>
+        </div>
+        <div class="row">
+          <label>缺模板时自动生成</label>
+          <el-switch :model-value="draft.autoCreateTemplate !== false" size="small" @update:model-value="(value: any) => patch('autoCreateTemplate', Boolean(value))" />
+          <span class="state">{{ draft.autoCreateTemplate !== false ? 'AI 按商品建模板（同类目只建一次）' : '只用模板库里已有的' }}</span>
+        </div>
+        <p class="tip">模板库覆盖不到的品类，AI 会按商品生成一套模板（类目、标题规则、生图提示词），生成后可在「智能模板」里微调；同一类目只会建一个模板。</p>
         <div class="row">
           <label>并发处理</label>
           <el-select :model-value="draft.concurrency" size="small" @update:model-value="(value: any) => patch('concurrency', Number(value))">
@@ -181,7 +201,8 @@ function patch<K extends keyof WorkbenchSettings>(key: K, value: WorkbenchSettin
             <el-option label="3 个（易触发限流重试）" :value="3" />
           </el-select>
         </div>
-        <p class="tip">AI 转换单次约 2-5 分钟，妙手接口按账户每秒 1 次限流，并发调高会走重试但整体不一定更快。</p>
+        <p class="tip">AI 处理单次约 2-5 分钟（一次产出标题 / 类目 / 属性 / SKU），妙手接口按账户每秒 1 次限流，并发调高会走重试但整体不一定更快。</p>
+        <p class="tip">「AI 生成套图」也按这个并发数并行出图（上限 3）：单张模型耗时 30-130 秒，串行 6 张要十几分钟，2 个并发大约省一半。</p>
       </section>
 
       <section class="block">
@@ -206,26 +227,7 @@ function patch<K extends keyof WorkbenchSettings>(key: K, value: WorkbenchSettin
           </el-select>
           <el-button text size="small" type="primary" @click="emit('records')">查看写入记录</el-button>
         </div>
-        <div class="row">
-          <label>图片生成</label>
-          <el-select
-            v-model="draft.imageAiConfigId"
-            size="small"
-            filterable
-            clearable
-            :loading="configLoading"
-            placeholder="选择图片生成配置"
-          >
-            <el-option
-              v-for="cfg in imageConfigs"
-              :key="cfg.id"
-              :value="cfg.id"
-              :label="`${cfg.name} · ${cfg.model || '未选模型'}`"
-              :disabled="!cfg.isEnabled"
-            />
-          </el-select>
-        </div>
-        <p class="tip">在这里选好即可，保存后会随每次任务一起提交。</p>
+        <p class="tip">在这里选好即可，保存后会随每次任务一起提交；图片生成配置在上面「自动生成图片」那一行选。</p>
       </section>
     </div>
 

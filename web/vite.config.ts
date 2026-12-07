@@ -32,11 +32,15 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://localhost:4000',
-        changeOrigin: true,
+        // 保留浏览器原始 Host：/api/public-config 用它推断「插件该连哪个地址」，
+        // 改成 true 会把 Host 变成 localhost，同事端就会拿到 localhost:4000
+        changeOrigin: false,
       },
       '/uploads': {
         target: 'http://localhost:4000',
-        changeOrigin: true,
+        // 保留浏览器原始 Host：/api/public-config 用它推断「插件该连哪个地址」，
+        // 改成 true 会把 Host 变成 localhost，同事端就会拿到 localhost:4000
+        changeOrigin: false,
       },
     },
   },
@@ -47,11 +51,15 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'http://localhost:4000',
-        changeOrigin: true,
+        // 保留浏览器原始 Host：/api/public-config 用它推断「插件该连哪个地址」，
+        // 改成 true 会把 Host 变成 localhost，同事端就会拿到 localhost:4000
+        changeOrigin: false,
       },
       '/uploads': {
         target: 'http://localhost:4000',
-        changeOrigin: true,
+        // 保留浏览器原始 Host：/api/public-config 用它推断「插件该连哪个地址」，
+        // 改成 true 会把 Host 变成 localhost，同事端就会拿到 localhost:4000
+        changeOrigin: false,
       },
     },
   },

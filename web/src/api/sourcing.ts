@@ -13,21 +13,78 @@ export interface MiaoshouFullItem {
   [key: string]: unknown;
 }
 export const getMiaoshouConnection = () => request.get<unknown, { configured: boolean }>('/channels/miaoshou/temu-full/connection');
-export const listMiaoshouPublicItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/list', data);
-export const listMiaoshouFullBoxItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/list', data);
+
+/**
+ * 妙手写入排队现状。
+ *
+ * 多人共用一套妙手凭证时写入是全局串行的（MIAOSHOU_MIN_INTERVAL_MS），
+ * 前端用它显示「前面还有几个、约等几秒」，避免用户以为卡死反复点击。
+ */
+export interface MiaoshouQueueSnapshot {
+  /** 排队间隔（ms）；0 表示没开排队 */
+  intervalMs: number;
+  /** 队列尾部时间戳；0 表示空闲 */
+  nextAt: number;
+  /** 现在提交一个请求要等多久（ms） */
+  waitMs: number;
+  /** 排在前面的请求数 */
+  queueAhead: number;
+  configured: boolean;
+}
+export const getMiaoshouQueue = () =>
+  request.get<unknown, MiaoshouQueueSnapshot>('/channels/miaoshou/temu-full/queue', { silentError: true });
+// 以下都是转调妙手外部接口，响应时间不可控，统一放宽到 60 秒（全局默认只有 15 秒）。
+export const listMiaoshouPublicItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/list', data, { timeout: 60000 });
+export const listMiaoshouFullBoxItems = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/list', data, { timeout: 60000 });
 
 /** 批量删除公共采集箱产品（妙手 batch_delete_common_collect_box_detail，≤200 条） */
-export const deleteMiaoshouPublicItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/delete', { commonCollectBoxDetailIds: ids });
+export const deleteMiaoshouPublicItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/delete', { commonCollectBoxDetailIds: ids }, { timeout: 60000 });
 
 /** 批量删除 Temu 全托采集箱产品（妙手 delete_collect_box_detail，≤200 条） */
-export const deleteMiaoshouFullItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/delete', { detailIds: ids });
-export const listMiaoshouShops = () => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/shops', { platform: 'pddkj', site: 'PDDKJ', pageNo: 1, pageSize: 100 });
-export const getMiaoshouPublicDetail = (data: { commonCollectBoxDetailId: number }) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/detail', data);
+export const deleteMiaoshouFullItems = (ids: number[]) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/collect-box/delete', { detailIds: ids }, { timeout: 60000 });
+export const listMiaoshouShops = () => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/shops', { platform: 'pddkj', site: 'PDDKJ', pageNo: 1, pageSize: 100 }, { timeout: 60000 });
+export const getMiaoshouPublicDetail = (data: { commonCollectBoxDetailId: number }) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/public-collect-box/detail', data, { timeout: 60000 });
 /** 类目检索：服务端在妙手 4.5 万节点类目树里按名称或 cid 检索末级类目。 */
-export const searchMiaoshouCategories = (data: { keyword: string; limit?: number }) => request.post<unknown, { total: number; list: Array<{ cid: string; name: string; path: string }> }>('/channels/miaoshou/temu-full/categories/search', data);
+export const searchMiaoshouCategories = (data: { keyword: string; limit?: number }) => request.post<unknown, { total: number; list: Array<{ cid: string; name: string; path: string }> }>('/channels/miaoshou/temu-full/categories/search', data, { timeout: 60000 });
 /** 类目官方属性规则：productAttributeRules 为官方属性枚举，saleAttributeRules 为销售属性。 */
-export const getMiaoshouCategoryRules = (data: { cid: number; shopIds?: number[] }) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/category-rules', data);
+export const getMiaoshouCategoryRules = (data: { cid: number; shopIds?: number[] }) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/category-rules', data, { timeout: 60000 });
 export const transformMiaoshouProduct = (data: Record<string, unknown>) => request.post<unknown, Record<string, unknown>>('/channels/miaoshou/temu-full/ai/transform', data, { timeout: 300000 });
+
+/** 商品 AI 转换结果快照：按行 key 存取，刷新/换标签页后仍能直接接着用 */
+export interface MiaoshouProductResultSnapshot {
+  result: Record<string, unknown> | null;
+  images: string[];
+  updatedAt: number;
+  /** 快照版本：保存时带回，服务端据此判断期间是否被别人改过 */
+  version: number;
+  /** 最后写入人（用户名） */
+  updatedBy: string;
+}
+/** 批量取结果；读不到（未处理/超期清理）不会出现在返回里 */
+export const fetchMiaoshouProductResults = (keys: string[]) =>
+  request.post<unknown, Record<string, MiaoshouProductResultSnapshot>>(
+    '/channels/miaoshou/temu-full/product-results/batch',
+    { keys },
+    { silentError: true },
+  );
+/** 保存结果快照；只传 images 时只更新图片，不会清掉已有的转换结果 */
+export const saveMiaoshouProductResult = (data: {
+  key: string;
+  result?: Record<string, unknown> | null;
+  images?: string[];
+  source?: string;
+  /** 带上就是「乐观锁」：版本不一致服务端返回 409，不会静默覆盖别人的修改 */
+  expectedVersion?: number;
+}) =>
+  request.post<
+    unknown,
+    { key: string; saved: boolean; deleted: boolean; version: number; updatedBy: string }
+  >('/channels/miaoshou/temu-full/product-results', data, { silentError: true });
+export const deleteMiaoshouProductResult = (key: string) =>
+  request.delete<unknown, { key: string; deleted: boolean }>(
+    `/channels/miaoshou/temu-full/product-results/${encodeURIComponent(key)}`,
+    { silentError: true },
+  );
 export interface MiaoshouPublishResultItem {
   detailId: number;
   taskId?: string | null;
@@ -67,11 +124,67 @@ export const publishMiaoshouFullItems = (
   });
 export const listMiaoshouFullPublishRecords = (data: Record<string, unknown>) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/publish-records', data);
 /** Temu 全托 AI 模板，存在服务端，换机或多人共用同一套。 */
-export const listMiaoshouTemplates = () => request.get<unknown, { list: Array<Record<string, unknown>>; activeId: string }>('/channels/miaoshou/temu-full/templates');
+export const listMiaoshouTemplates = () => request.get<unknown, { list: Array<Record<string, unknown>>; activeId: string }>('/channels/miaoshou/temu-full/templates', { params: { _t: Date.now() }, headers: { 'Cache-Control': 'no-cache' } });
 export const saveMiaoshouTemplates = (data: { templates: Array<Record<string, unknown>>; activeId?: string }) => request.put<unknown, { list: Array<Record<string, unknown>>; activeId: string }>('/channels/miaoshou/temu-full/templates', data);
 export const activateMiaoshouTemplate = (id: string) => request.post<unknown, { list: Array<Record<string, unknown>>; activeId: string }>(`/channels/miaoshou/temu-full/templates/${encodeURIComponent(id)}/activate`);
 export const removeMiaoshouTemplate = (id: string) => request.delete<unknown, { list: Array<Record<string, unknown>>; activeId: string }>(`/channels/miaoshou/temu-full/templates/${encodeURIComponent(id)}`);
-export const uploadMiaoshouImageLink = (imgUrl: string) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/images/upload-link', { imgUrl, scene: 'product' });
+
+/** 商品资料 → 模板匹配结果：templateId 为空表示没有足够接近的模板。 */
+export interface MiaoshouTemplateMatch {
+  key: string;
+  templateId: string;
+  templateName: string;
+  /** 0–1 */
+  confidence: number;
+  reason: string;
+  source: 'keyword' | 'ai' | 'none';
+  /** 弱命中时的参考模板，只用于提示，不能当匹配结果去固定类目 */
+  suggestedTemplateId?: string;
+  suggestedTemplateName?: string;
+}
+export interface MiaoshouTemplateMatchInput {
+  key: string;
+  title?: string;
+  cateList?: string[];
+  attrs?: Array<{ name?: string; value?: string }>;
+  notes?: string;
+}
+/** 自动匹配模板：中文关键词命中即时返回，命不中的交给服务端模型批量判定。 */
+export const matchMiaoshouTemplates = (data: {
+  aiConfigId?: number;
+  useAi?: boolean;
+  items: MiaoshouTemplateMatchInput[];
+}) => request.post<unknown, { matches: MiaoshouTemplateMatch[]; usedAi: boolean }>('/channels/miaoshou/temu-full/templates/match', data, { timeout: 120000 });
+
+/** AI 按商品现场生成模板（类目 + 标题规则 + 生图提示词），同 cid 只建一个。 */
+export interface MiaoshouGeneratedTemplate {
+  key: string;
+  templateId: string;
+  templateName: string;
+  categoryId: string;
+  categoryName: string;
+  confidence: number;
+  reason: string;
+  source: 'ai-generated' | 'reused';
+  /** 完整模板配置：前端立刻拿它去转换，不必等模板列表刷新 */
+  template: Record<string, unknown>;
+}
+export const autofillMiaoshouTemplates = (data: {
+  aiConfigId?: number;
+  items: MiaoshouTemplateMatchInput[];
+}) => request.post<unknown, { templates: MiaoshouGeneratedTemplate[]; created: number; reused: number }>(
+  '/channels/miaoshou/temu-full/templates/autofill',
+  data,
+  { timeout: 300000 },
+);
+export const uploadMiaoshouImageLink = (imgUrl: string) => request.post<unknown, MiaoshouApiResponse>('/channels/miaoshou/temu-full/images/upload-link', { imgUrl, scene: 'product' }, { timeout: 60000 });
+/** 尺寸图**: 给底图叠加真实尺寸的标注线(cm/in 双单位); 数字来自 skuMap, 不由 AI 生成 */
+export const annotateMiaoshouSize = (data: {
+  imageUrl: string;
+  length?: number;
+  width?: number;
+  height?: number;
+}) => request.post<unknown, MiaoshouApiResponse & { data?: { url?: string } }>('/channels/miaoshou/temu-full/images/annotate-size', data, { timeout: 60000 });
 /** 产地字典：省份字段妙手只认它自己的地区 ID，前端下拉必须从这里取。 */
 export interface MiaoshouOriginProvince { code: string; name: string }
 export interface MiaoshouOriginCountry { code: string; name: string; provinces: MiaoshouOriginProvince[] }

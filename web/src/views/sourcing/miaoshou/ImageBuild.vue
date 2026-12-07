@@ -248,7 +248,13 @@ async function runGenerate() {
         info.collectBoxDetailShopList = [{ shopId: props.shopId, ...(site ? { site } : {}) }];
         info.imgUrls = project.urls.length ? project.urls : info.imgUrls;
         applyTemplatePrice(info);
-        patch({ status: 'done', progress: 100, result: info, message: Array.isArray(info.missingFields) ? `${info.missingFields.length} 项待补` : undefined });
+        // 缺项与"AI 推断"分开提示：推断项不拦写入，但要让运营知道哪些值不是采集来的
+        const missingCount = Array.isArray(info.missingFields) ? info.missingFields.length : 0;
+        const estimatedCount = Array.isArray(info.estimatedFields) ? info.estimatedFields.length : 0;
+        const note = missingCount
+          ? `${missingCount} 项待补`
+          : estimatedCount ? `${estimatedCount} 项为 AI 推断` : undefined;
+        patch({ status: 'done', progress: 100, result: info, message: note });
         done += 1;
       } catch (error) {
         const message = apiErrorText(error) || '生成失败';
@@ -452,7 +458,7 @@ const previewInfo = computed(() => previewProject.value?.result ?? null);
         <div class="actions">
           <el-button size="small" :disabled="!running" @click="cancelled = true">停止</el-button>
           <el-button type="primary" size="small" :loading="running" :disabled="!projects.length" @click="runGenerate">
-            开始生成 {{ projects.filter((item) => item.status === 'ready').length || '' }}
+            开始 AI 处理 {{ projects.filter((item) => item.status === 'ready').length || '' }}
           </el-button>
         </div>
         <p class="hint">生成的商品只进采集箱，不自动发布；写入后可去「写入记录」重试或到妙手后台发布。</p>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { getMiaoshouConnection, listMiaoshouShops, type MiaoshouFullItem } from '@/api/sourcing';
+import { getMiaoshouConnection, getMiaoshouQueue, listMiaoshouShops, type MiaoshouFullItem, type MiaoshouQueueSnapshot } from '@/api/sourcing';
 import { getAiFeatureConfigs, type AiFeatureConfig } from '@/api/aiFeatureConfig';
 import AiTemplatePanel from './miaoshou/AiTemplatePanel.vue';
 import AutomationDrawer from './miaoshou/AutomationDrawer.vue';
@@ -61,6 +61,11 @@ const navItems = [
 
 function resultData(response: any): any { return response?.data?.data ?? response?.data ?? response; }
 
+/** 子组件（商品处理台）改设置项：合并后由 settings 的 watch 统一落库 */
+function patchSettings(patch: Partial<WorkbenchSettings>) {
+  settings.value = { ...settings.value, ...patch };
+}
+
 function navTo(key: string) {
   if (key === 'settings') { settingsVisible.value = true; return; }
   view.value = key as ViewKey;
@@ -81,6 +86,41 @@ async function loadShops() {
     ElMessage.error({ message: message || '获取妙手店铺失败', grouping: true });
   }
 }
+
+/**
+ * 妙手写入排队：多人共用一套凭证时服务端是全局串行的，
+ * 不显示排队状态用户就会以为卡死，反复点反而把队列越排越长。
+ */
+const queue = ref<MiaoshouQueueSnapshot | null>(null);
+let queueTimer: number | undefined;
+
+async function pollQueue() {
+  if (!configured.value) { queue.value = null; return; }
+  // 页面切到后台时不查，省掉无意义的请求；回来时下一轮自然补上
+  if (document.hidden) return;
+  try {
+    queue.value = await getMiaoshouQueue();
+  } catch {
+    // 查不到就保持上一次的值，不影响任何业务动作
+  }
+}
+
+const queueText = computed(() => {
+  const snapshot = queue.value;
+  if (!snapshot?.intervalMs) return '';
+  if (!snapshot.queueAhead) return '妙手队列空闲';
+  const seconds = Math.max(1, Math.round(snapshot.waitMs / 1000));
+  return `妙手排队 ${snapshot.queueAhead} 个 · 约 ${seconds} 秒`;
+});
+
+onMounted(() => {
+  void pollQueue();
+  queueTimer = window.setInterval(() => void pollQueue(), 5000);
+});
+
+onUnmounted(() => {
+  if (queueTimer) window.clearInterval(queueTimer);
+});
 
 /** 模板编辑很密集，落库做 600ms 防抖，只提交最后一次。 */
 let saveTimer: number | undefined;
@@ -400,6 +440,10 @@ onMounted(async () => {
         <span :class="{ warn: !settings.aiConfigId }">内容 AI：{{ settings.aiConfigId ? `#${settings.aiConfigId}` : '未配置' }}</span>
         <span class="sep">·</span>
         <span :class="{ warn: !settings.imageAiConfigId }">图片 AI：{{ settings.imageAiConfigId ? `#${settings.imageAiConfigId}` : '未配置' }}</span>
+        <template v-if="queueText">
+          <span class="sep">·</span>
+          <span :class="{ busy: !!queue?.queueAhead }" :title="queue?.queueAhead ? '妙手接口按账号串行排队，写入需要等前面的请求完成' : '当前没有排队的写入请求'">{{ queueText }}</span>
+        </template>
         <el-button text size="small" type="primary" class="status-action" @click="settingsVisible = true">上架与自动化设置</el-button>
       </div>
 
@@ -426,6 +470,8 @@ onMounted(async () => {
         :ai-config-id="settings.aiConfigId"
         :image-ai-config-id="settings.imageAiConfigId"
         :template="activeTemplate"
+        :templates="templates"
+        :settings="settings"
         :focus-row="editorRow"
         @wrote="onWrote"
         @back="backToList"
@@ -448,10 +494,13 @@ onMounted(async () => {
         :ai-config-id="settings.aiConfigId"
         :image-ai-config-id="settings.imageAiConfigId"
         :template="activeTemplate"
+        :templates="templates"
         :settings="settings"
         @wrote="onWrote"
         @edit="openEditor"
         @settings="settingsVisible = true"
+        @patch-settings="patchSettings"
+        @templates-changed="loadTemplatesFromServer"
         @records="view = 'records'"
       />
     </main>
@@ -517,6 +566,7 @@ onMounted(async () => {
 .status-bar .dot.off{background:var(--el-color-warning)}
 .status-bar .sep{color:var(--el-border-color)}
 .status-bar .warn{color:var(--el-color-warning)}
+.status-bar .busy{color:var(--el-color-warning);font-weight:500}
 .status-action{margin-left:auto;padding:0 4px;height:22px}
 .record-detail{display:flex;flex-direction:column;gap:8px}
 .record-row{display:flex;justify-content:space-between;gap:12px;font-size:13px}

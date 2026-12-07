@@ -52,12 +52,25 @@ export function fromMiaoshou(item: Record<string, any>): WorkRow {
   };
 }
 
-/** 15×8 的占位图 / svg 图标不能当商品图，前端也要挡一层，否则列表里全是破图 */
+/**
+ * 不能当商品图的地址：15×8 占位图、svg 图标，以及页面自带的 UI 资源。
+ *
+ * 后三类（tfs 图标、gw 网关图、宽扁广告条）是详情页整页扫图时混进来的，
+ * 宽度往往比商品图还大，不挡掉就会在列表里显示成一条横幅。
+ * 前端也挡一层，老记录里已经存进去的装饰图同样不会显示。
+ */
 export function isPlaceholderImage(url: string): boolean {
   if (!url) return true;
   if (/\.svg(\?|#|$)/i.test(url)) return true;
+  if (/\/tfs\//i.test(url)) return true;
+  if (/^https?:\/\/gw\.alicdn\.com\//i.test(url)) return true;
   const tps = url.match(/tps-(\d+)-(\d+)/i);
-  return Boolean(tps && (Number(tps[1]) < 120 || Number(tps[2]) < 120));
+  if (!tps) return false;
+  const width = Number(tps[1]);
+  const height = Number(tps[2]);
+  if (width < 120 || height < 120) return true;
+  if (width <= 256 && height <= 256) return true; // 小图标 / 二维码
+  return height / width < 0.5;                    // 宽扁广告条
 }
 
 const COMPANY_NAME = /(有限公司|有限责任公司|股份公司|工厂|厂|商行|经营部|贸易商|旗舰店|专营店)$/;
@@ -104,7 +117,7 @@ export function fromSourcing(
 }
 
 export const PHASE_TEXT: Record<string, string> = {
-  idle: 'SKU 未生成', queued: '排队中', running: 'AI 生成中', ready: 'SKU 已生成', missing: '待补齐', failed: '处理失败', written: '已写入妙手',
+  idle: '未处理', queued: '排队中', running: 'AI 处理中', ready: 'Temu 规格已生成', missing: '待补齐', failed: '处理失败', written: '已写入妙手',
 };
 export const PHASE_TYPE: Record<string, 'info' | 'primary' | 'success' | 'warning' | 'danger'> = {
   idle: 'info', queued: 'info', running: 'primary', ready: 'success', missing: 'warning', failed: 'danger', written: 'success',

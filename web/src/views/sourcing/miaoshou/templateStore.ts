@@ -1,6 +1,7 @@
 import { activateMiaoshouTemplate, listMiaoshouTemplates, saveMiaoshouTemplates } from '@/api/sourcing';
 import { DEFAULT_PRICING } from './pricing';
 import type { DefaultPackage, TemuTemplate } from './types';
+import { buildCarouselDrafts, ensureSixCarousels } from './workbench/carousel-presets';
 
 /** 广东省在妙手产地字典里的地区 ID；省份字段只认这个，不认名字。 */
 const DEFAULT_ORIGIN_PROVINCE = '43000000000006';
@@ -8,8 +9,22 @@ const DEFAULT_ORIGIN_PROVINCE = '43000000000006';
 /** 默认包装尺寸重量（cm / g）：全 0 表示不兜底。 */
 const DEFAULT_PACKAGE: DefaultPackage = { length: 0, width: 0, height: 0, weight: 0 };
 
-const TEMPLATE_KEY = 'miaoshou.temu.templates.v1';
-const ACTIVE_KEY = 'miaoshou.temu.activeTemplate.v1';
+/**
+ * Temu 图生图总要求（5 段式），与服务端 WHITE_BG_RULE、文档附录同一口径。
+ * 前端 seed/create 用它兜底，避免服务端返回前界面显示旧短句提示词。
+ */
+export const TEMU_IMAGE_RULE = [
+  '【Temu风格总纲】基于参考产品图生成 Temu 跨境电商商品图，图生图而非海报：产品清楚、卖点直接、手机端一眼看懂；画面简洁明亮、背景干净不抢产品，主体放大完整露出，信息区留白便于后期排版；',
+  '【主体与卖点】商品完整露出、占画面主体不拍小；只讲一个可验证卖点，不堆元素、不做海报式排版；',
+  '【限制词】以采集实拍图为唯一事实，严格保持商品形状、颜色、材质、纹理、数量、结构与标签文字不变；不重绘、不变形、不增减配件，不生成原图里没有的文字、品牌、认证标识；只允许改变背景、布光、机位与构图；',
+  '【画面与规格】清除指纹、灰尘与瑕疵，商品干净崭新、边缘清晰锐利；光线柔和均匀，商品与场景光照一致、色温亮度饱和度协调、高光阴影真实、无生硬接缝、自然融合不留痕迹；主图 1:1 纯白 RGB(255,255,255) 无缝背景、主体居中占 85%-90%、长边≥1600px；禁止文字、水印、Logo、边框、价格标签、促销符号、拼贴与模特；',
+  '【材质提示】按主材质补一句布光即可，不堆专业摄影参数：织物保留纹理与绒面、硬表面控制高光不过曝、玻璃控制反光。',
+].join('');
+
+// v2：v1 里缓存的 seed 提示词是旧口径（短句 imagePrompt / 旧尺寸参照图），
+// 升键名强制丢弃旧缓存，让界面用新 seed + 服务端新模板重画。
+const TEMPLATE_KEY = 'miaoshou.temu.templates.v2';
+const ACTIVE_KEY = 'miaoshou.temu.activeTemplate.v2';
 
 /** 预置两个真实妙手 Temu 类目，取自妙手类目树检索（12140 雕像摆件、1014 笔筒）。 */
 const SEED_TEMPLATES: TemuTemplate[] = [
@@ -24,15 +39,13 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     originCountry: 'CN',
     originProvince: DEFAULT_ORIGIN_PROVINCE,
     titleRule: '保留商品真实品名与关键规格，标题 100 字符内，不写促销词、不堆砌关键词。',
-    imagePrompt: '保留商品外观、颜色、材质与结构，生成干净写实的商品主图，纯色或生活场景背景，不加文字水印与不存在的配件。',
+    imagePrompt: TEMU_IMAGE_RULE,
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     manualNote: '',
     groupName: '通用模板',
     boundCategories: [],
-    carouselPrompts: [
-      { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
-      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
-    ],
+    carouselPrompts: buildCarouselDrafts('雕像摆件'),
+    aliases: [],
     defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
@@ -50,15 +63,13 @@ const SEED_TEMPLATES: TemuTemplate[] = [
     originCountry: 'CN',
     originProvince: DEFAULT_ORIGIN_PROVINCE,
     titleRule: '标题突出材质与用途，100 字符内，中文品名直译，不加“爆款”“清仓”等词。',
-    imagePrompt: '保持商品本体不变，生成办公桌面场景的商品图，光线均匀、无其他品牌标识。',
+    imagePrompt: TEMU_IMAGE_RULE,
     packageNote: '按采集资料包装尺寸填写，缺失时留空并列入缺项。',
     manualNote: '',
     groupName: '通用模板',
     boundCategories: [],
-    carouselPrompts: [
-      { ratio: '1:1', prompt: '白底商品正面图，完整展示外形，光线均匀无投影' },
-      { ratio: '1:1', prompt: '生活场景图，放在真实使用位置上，背景虚化突出商品' },
-    ],
+    carouselPrompts: buildCarouselDrafts('笔筒'),
+    aliases: [],
     defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
@@ -84,7 +95,8 @@ export function createTemplate(name = '新模板'): TemuTemplate {
     manualNote: '',
     groupName: '通用模板',
     boundCategories: [],
-    carouselPrompts: [],
+    carouselPrompts: buildCarouselDrafts(name),
+    aliases: [],
     defaultPackage: { ...DEFAULT_PACKAGE },
     pricing: { ...DEFAULT_PRICING },
     selectedPids: [],
@@ -132,10 +144,15 @@ function normalizeList(list: unknown): TemuTemplate[] {
     ...(row as unknown as Partial<TemuTemplate>),
     pricing: { ...DEFAULT_PRICING, ...((row.pricing as Partial<TemuTemplate['pricing']>) ?? {}) },
     defaultPackage: { ...DEFAULT_PACKAGE, ...((row.defaultPackage as Partial<DefaultPackage>) ?? {}) },
+    aliases: Array.isArray(row.aliases) ? (row.aliases as unknown[]).map((item) => String(item ?? '')).filter(Boolean) : [],
     selectedPids: Array.isArray(row.selectedPids) ? (row.selectedPids as number[]) : [],
     attributeDefaults: Array.isArray(row.attributeDefaults)
       ? (row.attributeDefaults as Array<{ pid: number; vid: number }>).filter((item) => Number(item?.pid) > 0 && Number(item?.vid) > 0)
       : [],
+    carouselPrompts: ensureSixCarousels(
+      Array.isArray(row.carouselPrompts) ? (row.carouselPrompts as TemuTemplate['carouselPrompts']) : [],
+      String(row.categoryName ?? row.name ?? ''),
+    ),
   }));
 }
 
@@ -180,6 +197,10 @@ export interface WorkbenchSettings {
   imageProduct?: string;
   /** 并发处理数：AI 转换单次两三分钟，太大会把妙手限流打满 */
   concurrency?: number;
+  /** 批量处理时按商品自动匹配模板，不再全批共用当前模板 */
+  autoMatchTemplate?: boolean;
+  /** 模板库里没有对应类目时，让 AI 按商品现场生成一套模板 */
+  autoCreateTemplate?: boolean;
 }
 
 const SETTINGS_KEY = 'miaoshou.temu.settings.v1';
@@ -188,7 +209,7 @@ export const DEFAULT_SETTINGS: Required<Omit<WorkbenchSettings, 'aiConfigId' | '
   publishPlatform: 'Temu',
   publishMode: '全托',
   writeTarget: 'draft',
-  imageCount: 6,
+  imageCount: 8,
   skuImageEnabled: false,
   titleLength: [56, 85],
   useOfficialAttributes: true,
@@ -196,6 +217,8 @@ export const DEFAULT_SETTINGS: Required<Omit<WorkbenchSettings, 'aiConfigId' | '
   autoGenerateImage: false,
   imageProduct: 'image2',
   concurrency: 2,
+  autoMatchTemplate: true,
+  autoCreateTemplate: true,
 };
 
 export function loadSettings(): WorkbenchSettings {

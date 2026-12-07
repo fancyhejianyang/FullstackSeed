@@ -109,6 +109,24 @@ function touch() {
   emit('change');
 }
 
+/**
+ * 图片提示词按「第几张」编辑（参考妙手模板页）：左侧编号胶囊选一张，右侧改这张的名称与提示词。
+ * 一张图一段长文本比竖排六个输入框更容易写清楚，也能一眼看出整套图缺哪张。
+ */
+const DEFAULT_IMAGE_NAMES = ['白底主图', '主图1', '主图2', '细节1', '细节2', '场景1', '场景2', '尺寸图'];
+const imageIndex = ref(0);
+const carousel = computed(() => active.value?.carouselPrompts ?? []);
+const currentImage = computed(() => carousel.value[imageIndex.value] ?? null);
+const currentImageName = computed(() => {
+  const item = currentImage.value;
+  if (!item) return '';
+  return item.name || DEFAULT_IMAGE_NAMES[imageIndex.value] || `第${imageIndex.value + 1}张`;
+});
+const promptChars = computed(() => (currentImage.value?.prompt ?? '').length);
+watch(carousel, (list) => {
+  if (imageIndex.value > list.length - 1) imageIndex.value = Math.max(0, list.length - 1);
+});
+
 function errorText(error: unknown, fallback: string) {
   const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
   if (typeof message === 'string' && message) return message;
@@ -243,12 +261,20 @@ function presetNonElectric() {
 /** 轮播图提示词：第 N 张生成什么，按顺序排。 */
 function addCarousel() {
   if (!active.value) return;
-  active.value.carouselPrompts = [...active.value.carouselPrompts, { ratio: active.value.imageRatio || '1:1', prompt: '' }];
+  const index = active.value.carouselPrompts.length;
+  active.value.carouselPrompts = [
+    ...active.value.carouselPrompts,
+    { ratio: active.value.imageRatio || '1:1', name: DEFAULT_IMAGE_NAMES[index] ?? `第${index + 1}张`, prompt: '' },
+  ];
+  imageIndex.value = index;
   touch();
 }
 function removeCarousel(index: number) {
   if (!active.value) return;
   active.value.carouselPrompts = active.value.carouselPrompts.filter((_, position) => position !== index);
+  if (imageIndex.value >= active.value.carouselPrompts.length) {
+    imageIndex.value = Math.max(0, active.value.carouselPrompts.length - 1);
+  }
   touch();
 }
 
@@ -330,6 +356,32 @@ watch(originCountries, () => { alignOrigin(); });
     </aside>
 
     <section v-if="active" class="tpl-main">
+      <div class="name-row">
+        <el-input v-model="active.name" size="small" placeholder="模板名称" class="name-input" @change="touch" />
+        <el-select v-model="active.groupName" size="small" class="group-select" @change="touch">
+          <el-option v-for="group in groups.filter((item) => item !== '全部')" :key="group" :label="group" :value="group" />
+        </el-select>
+        <span class="hint">主体类目 {{ active.categoryId || '未绑定' }}</span>
+        <span class="autosave">已自动保存</span>
+      </div>
+
+      <div class="apply-bar">
+        <div class="apply-left">
+          <span class="apply-title">适用类目</span>
+          <span class="hint">已绑定 {{ boundCards.length }} 个，按商品类目自动套用这套提示词</span>
+          <div class="apply-chips">
+            <span
+              v-for="card in boundCards"
+              :key="card.cid"
+              class="apply-chip"
+              :class="{ primary: card.cid === active.categoryId }"
+            >Temu · {{ card.name }}</span>
+            <span v-if="!boundCards.length" class="hint">还没有绑定类目</span>
+          </div>
+        </div>
+        <el-button size="small" type="primary" @click="tab = 'category'">设置适用类目</el-button>
+      </div>
+
       <div class="kind-tabs">
         <button
           v-for="kind in KINDS"
@@ -338,15 +390,6 @@ watch(originCountries, () => { alignOrigin(); });
           :class="{ active: tab === kind.key }"
           @click="tab = kind.key"
         >{{ kind.label }}</button>
-        <span class="autosave">已自动保存</span>
-      </div>
-
-      <div class="name-row">
-        <el-input v-model="active.name" size="small" placeholder="模板名称" class="name-input" @change="touch" />
-        <el-select v-model="active.groupName" size="small" class="group-select" @change="touch">
-          <el-option v-for="group in groups.filter((item) => item !== '全部')" :key="group" :label="group" :value="group" />
-        </el-select>
-        <span class="hint">主体类目 {{ active.categoryId || '未绑定' }}</span>
       </div>
 
       <template v-if="tab === 'category'">
@@ -491,28 +534,65 @@ watch(originCountries, () => { alignOrigin(); });
 
       <div v-else-if="tab === 'image'" class="card">
         <div class="card-head">
-          <h4>轮播图提示词</h4>
-          <el-button text type="primary" size="small" @click="addCarousel">+ 新增提示词</el-button>
+          <h4>商品图提示词</h4>
+          <div class="head-tools">
+            <span class="hint">一套 {{ carousel.length }} 张 · 按编号顺序生成</span>
+            <el-button text type="primary" size="small" @click="addCarousel">+ 新增提示词</el-button>
+          </div>
         </div>
-        <div class="carousel-list">
-          <div v-for="(item, index) in active.carouselPrompts" :key="index" class="carousel-item">
-            <div class="carousel-index">第 {{ index + 1 }} 张</div>
-            <el-input
-              v-model="item.prompt"
-              type="textarea"
-              :rows="2"
-              placeholder="这一张要拍什么：白底正面图 / 场景图 / 细节特写…"
-              @change="touch"
-            />
-            <div class="carousel-side">
-              <el-select v-model="item.ratio" size="small" @change="touch">
+
+        <div class="shot-chips">
+          <button
+            v-for="(item, index) in carousel"
+            :key="index"
+            type="button"
+            class="shot"
+            :class="{ active: index === imageIndex }"
+            @click="imageIndex = index"
+          >
+            <em>{{ index + 1 }}</em>{{ item.name || DEFAULT_IMAGE_NAMES[index] || `第${index + 1}张` }}
+          </button>
+          <span v-if="!carousel.length" class="hint">还没有提示词，点右上角「新增提示词」从白底主图开始。</span>
+        </div>
+
+        <div v-if="currentImage" class="shot-editor">
+          <div class="shot-main">
+            <div class="shot-row">
+              <span class="shot-label">第 {{ imageIndex + 1 }} 张名称</span>
+              <el-input
+                :model-value="currentImageName"
+                size="small"
+                placeholder="白底主图"
+                class="shot-name-input"
+                @update:model-value="(value: string) => { currentImage.name = value; touch(); }"
+              />
+              <el-select v-model="currentImage.ratio" size="small" class="shot-ratio" @change="touch">
                 <el-option v-for="ratio in ['1:1', '3:4', '4:3', '16:9']" :key="ratio" :label="ratio" :value="ratio" />
               </el-select>
-              <el-button text size="small" type="danger" @click="removeCarousel(index)">删除</el-button>
+              <el-button text size="small" type="danger" @click="removeCarousel(imageIndex)">删除此张</el-button>
             </div>
+            <div class="shot-label">图片提示词</div>
+            <el-input
+              v-model="currentImage.prompt"
+              type="textarea"
+              :rows="12"
+              placeholder="这张图要拍什么、怎么构图、用什么背景与光线、禁止出现什么"
+              @change="touch"
+            />
+            <div class="shot-count">{{ promptChars }} 字</div>
           </div>
-          <div v-if="!active.carouselPrompts.length" class="hint">还没有轮播图提示词。添加后，补图会按第 1 张、第 2 张…的顺序生成。</div>
+
+          <aside class="shot-side">
+            <h5>整套图建议顺序</h5>
+            <ol>
+              <li v-for="(name, index) in DEFAULT_IMAGE_NAMES" :key="name" :class="{ on: index === imageIndex }">
+                <em>{{ index + 1 }}</em>{{ name }}
+              </li>
+            </ol>
+            <p class="hint">第 1 张进主图，其余进轮播；哪张用不上就删除，别留空提示词。</p>
+          </aside>
         </div>
+
         <div class="card-head sub"><h4>类目生图总要求</h4><span class="hint">整段提示词，随商品一起送给图生图</span></div>
         <el-input v-model="active.imagePrompt" type="textarea" :rows="5" placeholder="描述商品图要保留什么、背景与光线怎么处理、禁止出现什么" @change="touch" />
       </div>
@@ -520,7 +600,7 @@ watch(originCountries, () => { alignOrigin(); });
       <div v-else-if="tab === 'title'" class="card">
         <div class="card-head"><h4>标题提示词模板</h4><span class="hint">一批商品按同一套要求处理</span></div>
         <el-input v-model="active.titleRule" type="textarea" :rows="6" placeholder="例如：标题 100 字符内，保留真实品名与关键规格，不写促销词" @change="touch" />
-        <p class="hint">模板里的标题要求会追加到 AI 转换指令中；标题长度上限另在「上架与自动化设置」里配置。</p>
+        <p class="hint">模板里的标题要求会追加到 AI 处理指令中；标题长度上限另在「上架与自动化设置」里配置。</p>
       </div>
 
       <div v-else-if="tab === 'package'" class="card">
@@ -588,6 +668,39 @@ watch(originCountries, () => { alignOrigin(); });
 .name-row{display:flex;align-items:center;gap:10px}
 .name-input{max-width:220px}
 .group-select{width:130px}
+/* 适用类目条：一条横向说明 + 已绑定 chips + 右侧设置按钮，和妙手模板页一致 */
+.apply-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:8px 12px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--el-fill-color-lighter)}
+.apply-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.apply-title{font-size:12px;font-weight:600;color:var(--el-text-color-primary)}
+.apply-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.apply-chip{padding:2px 8px;border-radius:4px;font-size:11px;color:var(--el-text-color-regular);
+  background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter)}
+.apply-chip.primary{color:var(--el-color-primary);border-color:var(--el-color-primary-light-5);background:var(--el-color-primary-light-9)}
+/* 图片提示词：编号胶囊 + 单张编辑器 + 右侧建议 */
+.shot-chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.shot{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;cursor:pointer;
+  font-size:12px;color:var(--el-text-color-regular);background:var(--el-fill-color-light);border:1px solid transparent}
+.shot em{font-style:normal;font-size:11px;color:var(--el-text-color-placeholder)}
+.shot:hover{color:var(--el-color-primary)}
+.shot.active{color:var(--el-color-primary);background:var(--el-color-primary-light-9);border-color:var(--el-color-primary-light-5);font-weight:500}
+.shot.active em{color:var(--el-color-primary)}
+.shot-editor{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:14px}
+.shot-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+.shot-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.shot-label{font-size:12px;color:var(--el-text-color-secondary)}
+.shot-name-input{max-width:180px}
+.shot-ratio{width:88px}
+.shot-count{text-align:right;font-size:11px;color:var(--el-text-color-placeholder);margin-top:-4px}
+.shot-side{border-left:1px dashed var(--el-border-color-lighter);padding-left:12px}
+.shot-side h5{margin:0 0 8px;font-size:12px;color:var(--el-text-color-primary)}
+.shot-side ol{margin:0 0 8px;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.shot-side li{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--el-text-color-secondary)}
+.shot-side li em{font-style:normal;width:16px;height:16px;border-radius:50%;font-size:10px;
+  display:inline-flex;align-items:center;justify-content:center;background:var(--el-fill-color);color:var(--el-text-color-placeholder)}
+.shot-side li.on{color:var(--el-color-primary)}
+.shot-side li.on em{background:var(--el-color-primary);color:#fff}
+@media(max-width:1100px){.shot-editor{grid-template-columns:minmax(0,1fr)}.shot-side{border-left:0;padding-left:0;border-top:1px dashed var(--el-border-color-lighter);padding-top:10px}}
 .card{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:10px;padding:14px}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
 .card-head.sub{margin-top:14px}
