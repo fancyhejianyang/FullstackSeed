@@ -96,6 +96,13 @@ services:
       ALI1688_REFRESH_TOKEN: ${ALI1688_REFRESH_TOKEN:-}
       # 1688 按应用限流的最小调用间隔（ms），配了 REDIS_URL 跨实例共享；0 关闭
       ALI1688_MIN_INTERVAL_MS: ${ALI1688_MIN_INTERVAL_MS:-250}
+      # 妙手渠道凭据：从后端进程环境读取，缺失时妙手接口整体不可用（isConfigured() 为 false）
+      MIAOSHOU_APP_KEY: ${MIAOSHOU_APP_KEY:-}
+      MIAOSHOU_APP_SECRET: ${MIAOSHOU_APP_SECRET:-}
+      MIAOSHOU_MIN_INTERVAL_MS: ${MIAOSHOU_MIN_INTERVAL_MS:-1200}
+      MIAOSHOU_MAX_RETRIES: ${MIAOSHOU_MAX_RETRIES:-2}
+      # 抖音/热点采集 Cookie 的加密密钥，未配置时保存 Cookie 会报错
+      HOT_SOURCE_COOKIE_ENCRYPTION_KEY: ${HOT_SOURCE_COOKIE_ENCRYPTION_KEY:-}
     volumes:
       - seed_uploads:/app/uploads
       - seed_storage:/app/storage
