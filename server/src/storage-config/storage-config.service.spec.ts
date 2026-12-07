@@ -7,7 +7,13 @@ import { StorageConfigService } from './storage-config.service';
  * 这批图在妙手那边就抓不到了；这里锁住重写规则，避免又被写回绝对地址。
  */
 describe('StorageConfigService.toPublicUrls', () => {
-  const service = new StorageConfigService({ get: (_key: string, fallback?: string) => fallback } as never);
+  // 公网前缀由环境变量掌管（部署参数）。测试里显式给值，
+  // 避免依赖本机 storage/storage-config.json —— 该文件被 .gitignore 排除，
+  // CI 上没有它，publicBaseUrl 会退化成空，用例就会假失败。
+  const service = new StorageConfigService({
+    get: (key: string, fallback?: string) =>
+      key === 'UPLOAD_PUBLIC_BASE_URL' ? 'https://current-site.example.com' : fallback,
+  } as never);
 
   it('旧隧道域名换成本站当前公网前缀', async () => {
     const [url] = await service.toPublicUrls([
